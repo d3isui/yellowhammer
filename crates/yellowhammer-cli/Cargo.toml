@@ -1,0 +1,14 @@
+[package]
+name = "yellowhammer-cli"
+version = "0.1.0"
+edition = "2021"
+description = "Command-line front end for Yellowhammer"
+license = "Unlicense"
+
+[[bin]]
+name = "yellowhammer-cli"
+path = "src/main.rs"
+
+[dependencies]
+yellowhammer-core = { path = "../yellowhammer-core" }
+yellowhammer-compile = { path = "../yellowhammer-compile" }

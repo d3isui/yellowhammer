@@ -1,0 +1,9 @@
+[package]
+name = "yellowhammer-core"
+version = "0.1.0"
+edition = "2021"
+description = "Engine-independent core of Yellowhammer: map model, TF2 game-mode generators, validation, VMF export"
+license = "Unlicense"
+
+[dependencies]
+vmf = { path = "../vmf" }

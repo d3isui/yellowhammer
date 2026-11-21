@@ -1,0 +1,13 @@
+[package]
+name = "yellowhammer-assets"
+version = "0.1.0"
+edition = "2021"
+description = "Loads TF2 materials, textures and models (VMT/VTF/MDL) and renders asset thumbnails"
+license = "Unlicense"
+
+[dependencies]
+yellowhammer-core = { path = "../yellowhammer-core" }
+vmf = { path = "../vmf" }
+vmdl = "0.2"
+vtf = "0.4"
+image = { version = "0.25", default-features = false, features = ["png"] }

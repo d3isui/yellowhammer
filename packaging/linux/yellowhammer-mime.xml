@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-yellowhammer-project">
+    <comment>Yellowhammer map project</comment>
+    <icon name="yellowhammer"/>
+    <glob pattern="*.yhmap"/>
+    <glob pattern="*.mapsmith"/>
+  </mime-type>
+</mime-info>

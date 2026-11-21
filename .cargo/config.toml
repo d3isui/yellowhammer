@@ -1,0 +1,4 @@
+# Shortcuts:  `cargo editor` opens the GUI,  `cargo yh <args>` runs the CLI.
+[alias]
+editor = "run --release -p yellowhammer --"
+yh = "run --release -p yellowhammer-cli --"

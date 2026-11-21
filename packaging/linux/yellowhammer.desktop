@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Yellowhammer
+GenericName=TF2 Map Maker
+Comment=Build Team Fortress 2 maps with a guided, drag-and-drop editor
+Exec=yellowhammer %f
+Icon=yellowhammer
+Terminal=false
+Categories=Development;Game;Graphics;3DGraphics;
+Keywords=TF2;Team Fortress;Source;Hammer;map;level editor;
+MimeType=application/x-yellowhammer-project;
+StartupWMClass=yellowhammer

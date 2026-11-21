@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs><mask id="m"><rect width="512" height="512" fill="black"/><g transform="translate(262 258) rotate(8) scale(0.98) translate(-319 -296)">
+<path fill="white" d="
+  M 470 176
+  L 362 150
+  C 352 112, 318 88, 280 92
+  C 256 94, 238 104, 226 116
+  L 206 106
+  L 214 134
+  C 204 152, 202 170, 208 186
+  C 172 222, 160 282, 168 340
+  C 172 372, 186 398, 206 416
+  L 226 500
+  L 252 430
+  C 296 424, 334 396, 350 352
+  C 366 308, 366 258, 352 222
+  C 348 212, 350 200, 360 192
+  Z"/>
+<!-- wing: a cut line in the background colour -->
+<path d="M 222 232 C 236 290, 250 344, 296 396" fill="none" stroke="black" stroke-width="9" stroke-linecap="round"/>
+<!-- foot gripping the trunk -->
+<path fill="white" d="M 330 368 L 380 360 L 384 372 L 352 380 L 380 390 L 374 400 L 330 392 Z"/>
+</g></mask></defs>
+  <g mask="url(#m)"><rect width="512" height="512" fill="#F4B63F"/></g>
+</svg>

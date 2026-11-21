@@ -1,0 +1,21 @@
+[package]
+name = "yellowhammer"
+version = "0.1.0"
+edition = "2021"
+description = "Guided drag-and-drop map editor for Team Fortress 2"
+license = "Unlicense"
+
+[[bin]]
+name = "yellowhammer"
+path = "src/main.rs"
+
+[dependencies]
+yellowhammer-core = { path = "../crates/yellowhammer-core" }
+yellowhammer-compile = { path = "../crates/yellowhammer-compile" }
+yellowhammer-assets = { path = "../crates/yellowhammer-assets" }
+# Pinned to Bevy 0.16 / bevy_egui 0.36 (the pair this code was written against).
+bevy = { version = "0.16", features = ["wayland"] }
+bevy_egui = "0.36"
+# only for the window icon type (same version Bevy uses)
+winit = { version = "0.30", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tga", "bmp"] }
