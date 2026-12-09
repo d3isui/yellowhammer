@@ -67,16 +67,17 @@ pub fn plane_points(poly: &Polyhedron, face: &crate::shapes::Face) -> [Vec3; 3] 
         .expect("face has points")
 }
 
-fn solid_node(ids: &mut Ids, poly: &Polyhedron, mats: &FaceMaterials) -> Node {
+fn solid_node(ids: &mut Ids, piece: &crate::carve::Piece) -> Node {
+    let poly = &piece.poly;
     let mut solid = Node::new("solid").prop("id", ids.next());
-    for face in &poly.faces {
+    for (face, material) in poly.faces.iter().zip(&piece.mats) {
         let [a, b, c] = plane_points(poly, face);
         let (u, v) = uv_axes(poly.face_normal(face));
         solid.add(
             Node::new("side")
                 .prop("id", ids.next())
                 .prop("plane", format!("{} {} {}", a.to_vmf_paren(), b.to_vmf_paren(), c.to_vmf_paren()))
-                .prop("material", mats.for_role(face.role).to_uppercase())
+                .prop("material", material.to_uppercase())
                 .prop("uaxis", u)
                 .prop("vaxis", v)
                 .prop("rotation", 0)
@@ -153,16 +154,27 @@ pub fn to_vmf_nodes(doc: &MapDocument) -> Vec<Node> {
         .prop("detailmaterial", "detail/detailsprites");
     let mut entities = Vec::new();
 
-    for obj in &doc.objects {
+    // Holes aren't built: they've already been cut out of the solids they
+    // overlap. Rooms and tunnels that light themselves add their lights here.
+    let holes = crate::carve::holes(doc);
+    let auto_lights = crate::lights::auto_lights(doc);
+    for obj in doc.objects.iter().chain(&auto_lights) {
         let t = &obj.transform;
         match &obj.kind {
+            ObjectKind::Brush(b) if b.hole => {}
             ObjectKind::Brush(b) => {
-                let solids: Vec<Node> = obj.world_solids().iter().map(|p| solid_node(&mut ids, p, &b.materials)).collect();
+                let solids: Vec<Node> = crate::carve::resolved(doc, obj, &holes).iter().map(|p| solid_node(&mut ids, p)).collect();
+                if solids.is_empty() {
+                    continue; // swallowed whole by a hole
+                }
                 match &b.class {
                     None => world.children.extend(solids),
                     Some(class) => {
                         let mut e = Node::new("entity").prop("id", ids.next()).prop("classname", class);
                         for (k, v) in &b.keyvalues {
+                            if k.starts_with("yh_") {
+                                continue; // editor-only settings
+                            }
                             if k != "origin" || !moves_on_origin(class) {
                                 e.push_prop(k, v);
                             }
@@ -368,5 +380,64 @@ mod tests {
                 }
             }
         }
+    }
+    #[test]
+    fn a_lit_room_with_a_door_exports_cleanly() {
+        use crate::catalog::shape_presets;
+        use crate::document::Transform;
+        let mut doc = crate::wizard::generate(&crate::wizard::WizardConfig::default());
+        doc.objects.retain(|o| o.group != "Layout"); // clear the cover out of the way
+        let presets = shape_presets();
+        let find = |k: &str| presets.iter().find(|p| p.key == k).unwrap();
+        // a room off to one side, with a door through its -Y wall
+        let at = Vec3::new(0.0, 600.0, 0.0);
+        let room = doc.add(find("room").to_object(Transform::at(at)));
+        let door = doc.add(find("door").to_object(Transform::at(Vec3::new(0.0, 600.0 - 192.0 + 8.0, 0.0))));
+        assert!(doc.get(door).unwrap().is_hole());
+        let before = to_vmf(&{
+            let mut d = doc.clone();
+            d.remove(door);
+            d
+        });
+        let vmf = to_vmf(&doc);
+        let solids = |t: &str| t.lines().filter(|l| l.trim() == "solid").count();
+        // the door isn't a solid itself, and the wall it cuts became three pieces
+        assert_eq!(solids(&vmf), solids(&before) + 2);
+        let holes = crate::carve::holes(&doc);
+        assert_eq!(crate::carve::resolved(&doc, doc.get(room).unwrap(), &holes).len(), 4 + 1 + 2);
+        // the room lights itself (6 lights for 480 x 352 inside)
+        let lights = |t: &str| t.matches("\"classname\" \"light\"").count();
+        assert!(lights(&vmf) > lights(&to_vmf(&{
+            let mut d = doc.clone();
+            d.remove(room);
+            d
+        })));
+        // editor-only keys never reach the VMF
+        assert!(!vmf.contains("yh_light"));
+        let issues = crate::validate::validate(&doc);
+        assert!(issues.iter().all(|i| i.severity != crate::validate::Severity::Error), "{issues:?}");
+        assert!(!issues.iter().any(|i| i.message.contains("is a hole")), "{issues:?}");
+        // every exported plane is three distinct, non-collinear points
+        for line in vmf.lines().filter(|l| l.contains("\"plane\"")) {
+            let [a, b, c] = parse_plane(line.split('"').nth(3).unwrap());
+            assert!((b - a).cross(c - a).length() > 1e-3, "degenerate plane: {line}");
+        }
+    }
+
+    #[test]
+    fn a_hole_touching_nothing_is_reported() {
+        let mut doc = crate::wizard::generate(&crate::wizard::WizardConfig {
+            ground_depth: 0.0,
+            ..Default::default()
+        });
+        doc.objects.retain(|o| o.group != "Layout");
+        let presets = crate::catalog::shape_presets();
+        let pit = presets.iter().find(|p| p.key == "pit").unwrap();
+        let id = doc.add(pit.to_object(crate::document::Transform::at(Vec3::new(500.0, 300.0, -128.0))));
+        let msgs: Vec<String> = crate::validate::validate(&doc).into_iter().filter(|i| i.object == Some(id)).map(|i| i.message).collect();
+        assert!(msgs.iter().any(|m| m.contains("digs below the floor")), "{msgs:?}");
+        // with ground to dig in, it's fine
+        crate::ground::set_depth(&mut doc, 256.0);
+        assert!(crate::validate::validate(&doc).iter().all(|i| i.object != Some(id)));
     }
 }

@@ -43,6 +43,42 @@ pub struct ShapePreset {
     pub materials: FaceMaterials,
     /// Brush entity class to apply (e.g. `func_detail`), if any.
     pub class: Option<&'static str>,
+    /// A cut-out: it removes whatever it overlaps instead of being built.
+    pub hole: bool,
+    /// Brightness of the lights it adds for itself (0: none).
+    pub auto_light: f64,
+    pub place: Place,
+    /// One line on what it's for (shown when hovering it in the explorer).
+    pub tip: &'static str,
+}
+
+/// How a dropped shape settles where it lands.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Place {
+    /// Sits on the surface under the cursor.
+    OnSurface,
+    /// Goes through the wall it's dropped on, turned to face out of it.
+    /// `on_floor`: its bottom drops to the wall's base (doors); otherwise it
+    /// stays at the height of the cursor (windows).
+    InWall { on_floor: bool },
+    /// Sinks this far below the surface it's dropped on (pits, trenches).
+    Sunk(f64),
+}
+
+impl ShapePreset {
+    /// A new object from this preset.
+    pub fn to_object(&self, transform: crate::document::Transform) -> crate::document::MapObject {
+        use crate::document::MapObject;
+        let materials = if self.hole { FaceMaterials::all("") } else { self.materials.clone() };
+        let mut o = MapObject::brush(self.label, "Placed", transform, self.shape.clone(), materials);
+        if self.hole {
+            o = o.as_hole();
+        } else if let Some(c) = self.class {
+            o = o.as_brush_entity(c, &[], vec![]);
+        }
+        crate::lights::set_auto_light(&mut o, self.auto_light);
+        o
+    }
 }
 
 pub fn shape_presets() -> Vec<ShapePreset> {
@@ -57,8 +93,205 @@ pub fn shape_presets() -> Vec<ShapePreset> {
         shape,
         materials,
         class: Some("func_detail"),
+        hole: false,
+        auto_light: 0.0,
+        place: Place::OnSurface,
+        tip: "",
     };
-    vec![
+    let build = |key, label, category, shape: Shape, tip| ShapePreset {
+        key,
+        label,
+        category,
+        shape,
+        materials: FaceMaterials::all(mat::DEV_GREY).with(FaceRole::Top, mat::DEV_ORANGE),
+        class: None,
+        hole: false,
+        auto_light: 0.0,
+        place: Place::OnSurface,
+        tip,
+    };
+    let cut = |key, label, shape: Shape, place, tip| ShapePreset {
+        key,
+        label,
+        category: "Cut-outs",
+        shape,
+        materials: FaceMaterials::all(""),
+        class: None,
+        hole: true,
+        auto_light: 0.0,
+        place,
+        tip,
+    };
+    let lit = |mut p: ShapePreset| {
+        p.auto_light = 300.0;
+        p
+    };
+    let room = |size, floor, ceiling, open| Shape::Room {
+        size,
+        wall: 16.0,
+        floor,
+        ceiling,
+        open,
+    };
+    let mut out = vec![
+        lit(build(
+            "room",
+            "Room",
+            "Buildings",
+            room(v(512.0, 384.0, 192.0), false, true, 0),
+            "A hollow room with a roof and its own lights. Drop a Door on a wall to get in.",
+        )),
+        build(
+            "room_open",
+            "Walled yard",
+            "Buildings",
+            room(v(512.0, 384.0, 192.0), false, false, 0),
+            "Four walls and no roof: a courtyard, or a room you can see into while you build.",
+        ),
+        lit(build(
+            "room_upper",
+            "Upper floor",
+            "Buildings",
+            room(v(512.0, 384.0, 192.0), true, true, 0),
+            "A room with its own floor, for stacking on top of another room.",
+        )),
+        lit(build(
+            "corridor",
+            "Corridor",
+            "Buildings",
+            room(v(512.0, 160.0, 160.0), false, true, Shape::OPEN_NEG_X | Shape::OPEN_POS_X),
+            "A roofed passage, open at both ends.",
+        )),
+        lit(build(
+            "tunnel_shell",
+            "Tunnel",
+            "Buildings",
+            Shape::Arch {
+                size: v(224.0, 512.0, 192.0),
+                thickness: 32.0,
+                sides: 8,
+            },
+            "A free-standing arched tunnel with its own lights. Stretch it to length.",
+        )),
+        build(
+            "floor_slab",
+            "Floor slab",
+            "Buildings",
+            Shape::Block { size: v(512.0, 384.0, 16.0) },
+            "A flat slab: an upper floor, a roof, a balcony or a bridge deck.",
+        ),
+        build(
+            "staircase",
+            "Staircase",
+            "Buildings",
+            Shape::Stairs {
+                size: v(256.0, 96.0, 192.0),
+                steps: 12,
+            },
+            "Stairs one storey high (192 units).",
+        ),
+        cut(
+            "door",
+            "Door",
+            Shape::Block { size: v(96.0, 64.0, 128.0) },
+            Place::InWall { on_floor: true },
+            "Cuts a doorway through the wall you drop it on.",
+        ),
+        cut(
+            "door_wide",
+            "Wide door",
+            Shape::Block { size: v(192.0, 64.0, 144.0) },
+            Place::InWall { on_floor: true },
+            "A wide opening, like a garage or loading door.",
+        ),
+        cut(
+            "door_arch",
+            "Arched door",
+            Shape::Vault {
+                size: v(128.0, 64.0, 160.0),
+                sides: 8,
+            },
+            Place::InWall { on_floor: true },
+            "A round-topped doorway through the wall you drop it on.",
+        ),
+        cut(
+            "window",
+            "Window",
+            Shape::Block { size: v(96.0, 64.0, 64.0) },
+            Place::InWall { on_floor: false },
+            "Cuts a window through the wall you drop it on, at the height you drop it.",
+        ),
+        lit(cut(
+            "bore",
+            "Tunnel cut",
+            Shape::Vault {
+                size: v(192.0, 768.0, 176.0),
+                sides: 8,
+            },
+            Place::OnSurface,
+            "Bores a round-topped tunnel through anything it passes through: a hill, a block, a building.",
+        )),
+        cut(
+            "hole_box",
+            "Box cut",
+            Shape::Block { size: v(128.0, 128.0, 128.0) },
+            Place::OnSurface,
+            "Cuts a box-shaped opening out of anything it overlaps.",
+        ),
+        cut(
+            "pit",
+            "Pit",
+            Shape::Block { size: v(256.0, 256.0, 144.0) },
+            Place::Sunk(128.0),
+            "Digs a pit into the ground.",
+        ),
+        cut(
+            "trench",
+            "Trench",
+            Shape::Block { size: v(640.0, 128.0, 112.0) },
+            Place::Sunk(96.0),
+            "Digs a long trench into the ground.",
+        ),
+        cut(
+            "ramp_down",
+            "Ramp down",
+            Shape::Overhang { size: v(384.0, 160.0, 128.0) },
+            Place::Sunk(128.0),
+            "Cuts a ramp leading down into the ground: the way into a pit or an underground tunnel.",
+        ),
+        lit(cut(
+            "underpass",
+            "Underground tunnel",
+            Shape::Vault {
+                size: v(160.0, 768.0, 144.0),
+                sides: 8,
+            },
+            Place::Sunk(176.0),
+            "Bores a tunnel under the ground, leaving the surface in place as its roof. Join it to a Ramp down or a Pit.",
+        )),
+        build(
+            "raised_ground",
+            "Raised ground",
+            "Ground",
+            Shape::Block { size: v(768.0, 768.0, 128.0) },
+            "A big block of high ground. Add ramps or stairs up to it, or cut a tunnel through it.",
+        ),
+        build(
+            "cliff",
+            "Cliff wall",
+            "Ground",
+            Shape::Block { size: v(1024.0, 128.0, 320.0) },
+            "A tall, thick wall of rock to split the map or back a building against.",
+        ),
+        build(
+            "bridge",
+            "Bridge",
+            "Ground",
+            Shape::Block { size: v(640.0, 160.0, 16.0) },
+            "A deck to carry players over a pit or trench. Lift it with the arrow above it.",
+        ),
+    ];
+    out.extend(vec![
         ShapePreset {
             key: "block",
             label: "Block",
@@ -68,6 +301,10 @@ pub fn shape_presets() -> Vec<ShapePreset> {
             },
             materials: grey_top_orange(),
             class: None,
+            hole: false,
+            auto_light: 0.0,
+            place: Place::OnSurface,
+            tip: "",
         },
         ShapePreset {
             key: "wall",
@@ -78,6 +315,10 @@ pub fn shape_presets() -> Vec<ShapePreset> {
             },
             materials: FaceMaterials::all(mat::DEV_GREY),
             class: None,
+            hole: false,
+            auto_light: 0.0,
+            place: Place::OnSurface,
+            tip: "",
         },
         ShapePreset {
             key: "platform",
@@ -88,6 +329,10 @@ pub fn shape_presets() -> Vec<ShapePreset> {
             },
             materials: grey_top_orange(),
             class: None,
+            hole: false,
+            auto_light: 0.0,
+            place: Place::OnSurface,
+            tip: "",
         },
         ShapePreset {
             key: "ramp",
@@ -98,6 +343,10 @@ pub fn shape_presets() -> Vec<ShapePreset> {
             },
             materials: grey_top_orange(),
             class: None,
+            hole: false,
+            auto_light: 0.0,
+            place: Place::OnSurface,
+            tip: "",
         },
         ShapePreset {
             key: "stairs",
@@ -109,6 +358,10 @@ pub fn shape_presets() -> Vec<ShapePreset> {
             },
             materials: grey_top_orange(),
             class: None,
+            hole: false,
+            auto_light: 0.0,
+            place: Place::OnSurface,
+            tip: "",
         },
         ShapePreset {
             key: "pillar",
@@ -122,6 +375,10 @@ pub fn shape_presets() -> Vec<ShapePreset> {
             materials: FaceMaterials::all(mat::DEV_GREY),
             // Round things should never cut visleafs.
             class: Some("func_detail"),
+            hole: false,
+            auto_light: 0.0,
+            place: Place::OnSurface,
+            tip: "",
         },
         // Everything below is round or detailed, so it's func_detail: lots of
         // small brushes in the world would slow down visibility compiling.
@@ -363,6 +620,10 @@ pub fn shape_presets() -> Vec<ShapePreset> {
             },
             materials: FaceMaterials::all(mat::DEV_ORANGE),
             class: Some("func_detail"),
+            hole: false,
+            auto_light: 0.0,
+            place: Place::OnSurface,
+            tip: "",
         },
         ShapePreset {
             key: "low_cover",
@@ -373,6 +634,10 @@ pub fn shape_presets() -> Vec<ShapePreset> {
             },
             materials: FaceMaterials::all(mat::DEV_GREY),
             class: Some("func_detail"),
+            hole: false,
+            auto_light: 0.0,
+            place: Place::OnSurface,
+            tip: "",
         },
         ShapePreset {
             key: "player_clip",
@@ -383,8 +648,13 @@ pub fn shape_presets() -> Vec<ShapePreset> {
             },
             materials: FaceMaterials::all(mat::PLAYER_CLIP),
             class: None,
+            hole: false,
+            auto_light: 0.0,
+            place: Place::OnSurface,
+            tip: "",
         },
-    ]
+    ]);
+    out
 }
 
 /// Point entities the user can drag in from the "Gameplay" category.
