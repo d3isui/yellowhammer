@@ -12,7 +12,7 @@ use bevy::render::render_asset::RenderAssetUsages;
 use bevy::render::render_resource::{Extent3d, Face, PrimitiveTopology, TextureDimension, TextureFormat};
 use yellowhammer_assets::{LoadedMaterial, ModelData};
 use yellowhammer_core::catalog::mat;
-use yellowhammer_core::document::{FaceMaterials, MapObject, ObjectKind, Transform as MTransform};
+use yellowhammer_core::document::{MapObject, ObjectKind, Transform as MTransform};
 use yellowhammer_core::geom::{Aabb, Angles, Vec3 as SVec3};
 use yellowhammer_core::ObjectId;
 use std::collections::{HashMap, HashSet};
@@ -37,6 +37,10 @@ pub fn rotation(a: Angles) -> Quat {
 }
 
 pub fn bevy_transform(o: &MapObject) -> Transform {
+    // brush meshes are built in world space (holes cut them where they stand)
+    if matches!(o.kind, ObjectKind::Brush(_)) {
+        return Transform::IDENTITY;
+    }
     Transform {
         translation: to_bevy(o.transform.origin),
         rotation: rotation(o.transform.angles),
@@ -53,17 +57,31 @@ pub fn bevy_transform(o: &MapObject) -> Transform {
 #[allow(dead_code)]
 pub struct SceneObject(pub ObjectId);
 
+/// What the viewport last drew for one object.
+pub struct Drawn {
+    /// `None`: nothing visible (all faces hidden, or cut away completely).
+    pub entity: Option<Entity>,
+    pub transform: MTransform,
+    /// Bounds of the brush before any cutting.
+    pub bounds: Aabb,
+    /// See [`crate::geometry::outside_stamp`].
+    pub stamp: u64,
+}
+
 #[derive(Resource, Default)]
 pub struct SceneIndex {
     built: Option<u64>,
-    /// Viewport entity for each object, and the transform it was built with.
-    pub entities: HashMap<ObjectId, (Entity, MTransform)>,
+    pub entities: HashMap<ObjectId, Drawn>,
 }
 
 #[derive(Resource)]
 pub struct SceneMaterials {
     pub opaque: Handle<StandardMaterial>,
     pub trigger: Handle<StandardMaterial>,
+    /// Holes: a see-through volume showing what will be cut away.
+    pub hole: Handle<StandardMaterial>,
+    /// Faces sliced open by the cutaway.
+    pub section: Handle<StandardMaterial>,
 }
 
 pub fn setup_scene(mut commands: Commands, mut materials: ResMut<Assets<StandardMaterial>>) {
@@ -78,6 +96,18 @@ pub fn setup_scene(mut commands: Commands, mut materials: ResMut<Assets<Standard
             alpha_mode: AlphaMode::Blend,
             unlit: true,
             cull_mode: None,
+            ..default()
+        }),
+        hole: materials.add(StandardMaterial {
+            base_color: Color::srgba(0.35, 0.75, 1.0, 0.22),
+            alpha_mode: AlphaMode::Blend,
+            unlit: true,
+            cull_mode: None,
+            ..default()
+        }),
+        section: materials.add(StandardMaterial {
+            base_color: Color::srgb(0.16, 0.17, 0.2),
+            unlit: true,
             ..default()
         }),
     });
@@ -441,7 +471,16 @@ pub fn upload_assets(
     }
     let Some(doc) = &editor.doc else { return };
     let mut touch = Vec::new();
+    // a hole's material lines whatever it cuts, so those need redrawing too
+    let lining_loaded = doc
+        .objects
+        .iter()
+        .any(|o| matches!(&o.kind, ObjectKind::Brush(b) if b.hole && changed.contains(&b.materials.base.to_lowercase())));
     for o in &doc.objects {
+        if lining_loaded && matches!(o.kind, ObjectKind::Brush(_)) {
+            touch.push(o.id);
+            continue;
+        }
         let uses = match &o.kind {
             ObjectKind::Brush(b) => {
                 changed.contains(&b.materials.base.to_lowercase())
@@ -484,28 +523,30 @@ fn part_mesh(p: Part) -> Mesh {
         .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, p.col)
 }
 
-/// One mesh per material for a brush, in object-local space, with texture
+/// One mesh per material for a brush, in world space, with texture
 /// coordinates computed from world positions exactly like the exported VMF.
-fn brush_parts(o: &MapObject, mats: &FaceMaterials, caches: &mut AssetCaches, service: &mut AssetService) -> Vec<(String, Part)> {
-    let ObjectKind::Brush(b) = &o.kind else { return vec![] };
-    let local = b.shape.solids();
-    let world = o.world_solids();
+fn brush_parts(pieces: &[yellowhammer_core::carve::Piece], caches: &mut AssetCaches, service: &mut AssetService) -> Vec<(String, Part)> {
     let mut parts: Vec<(String, Part)> = Vec::new();
-    for (lp, wp) in local.iter().zip(&world) {
-        for (lf, wf) in lp.faces.iter().zip(&wp.faces) {
-            let m = mats.for_role(lf.role).to_lowercase();
+    for piece in pieces {
+        let wp = &piece.poly;
+        for (wf, m) in wp.faces.iter().zip(&piece.mats) {
+            let m = m.to_lowercase();
             if hidden_material(&m) {
                 continue;
             }
-            let (size, ready) = match caches.material(&m, service) {
-                MatEntry::Ready { invisible: true, .. } => continue,
-                MatEntry::Ready { size, .. } => (*size, true),
-                _ => ((128, 128), false),
+            let (size, ready) = if m == crate::geometry::SECTION || m.is_empty() {
+                ((128, 128), true)
+            } else {
+                match caches.material(&m, service) {
+                    MatEntry::Ready { invisible: true, .. } => continue,
+                    MatEntry::Ready { size, .. } => (*size, true),
+                    _ => ((128, 128), false),
+                }
             };
             let color = if ready { [1.0; 4] } else { material_color(&m) };
-            let ln = to_bevy(lp.face_normal(lf)).to_array();
             let wn = wp.face_normal(wf);
-            let (lpts, wpts) = (lp.face_points(lf), wp.face_points(wf));
+            let n = to_bevy(wn).to_array();
+            let wpts = wp.face_points(wf);
             let i = parts.iter().position(|(n, _)| *n == m).unwrap_or_else(|| {
                 parts.push((
                     m.clone(),
@@ -519,11 +560,11 @@ fn brush_parts(o: &MapObject, mats: &FaceMaterials, caches: &mut AssetCaches, se
                 parts.len() - 1
             });
             let part = &mut parts[i].1;
-            for k in 1..lpts.len() - 1 {
+            for k in 1..wpts.len() - 1 {
                 for j in [0, k, k + 1] {
                     let (u, v) = yellowhammer_core::export::face_uv(wpts[j], wn, size.0 as f64, size.1 as f64);
-                    part.pos.push(to_bevy(lpts[j]).to_array());
-                    part.nrm.push(ln);
+                    part.pos.push(to_bevy(wpts[j]).to_array());
+                    part.nrm.push(n);
                     part.uv.push([u as f32, v as f32]);
                     part.col.push(color);
                 }
@@ -536,6 +577,8 @@ fn brush_parts(o: &MapObject, mats: &FaceMaterials, caches: &mut AssetCaches, se
 #[allow(clippy::too_many_arguments)]
 fn spawn_object(
     commands: &mut Commands,
+    doc: &yellowhammer_core::MapDocument,
+    holes: &[yellowhammer_core::carve::Hole],
     o: &MapObject,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
@@ -549,14 +592,21 @@ fn spawn_object(
     match &o.kind {
         ObjectKind::Brush(b) => {
             let translucent = is_translucent_class(b.class.as_deref());
-            for (m, part) in brush_parts(o, &b.materials, caches, service) {
-                let handle = match &caches.materials[&m] {
-                    _ if translucent && m == mat::TRIGGER => shared.trigger.clone(),
-                    MatEntry::Ready { handle, .. } => handle.clone(),
-                    _ if translucent => shared.trigger.clone(),
-                    _ => shared.opaque.clone(),
+            let pieces = crate::geometry::store(o.id, crate::geometry::build(doc, o, holes));
+            for (m, part) in brush_parts(&pieces, caches, service) {
+                let handle = if b.hole {
+                    shared.hole.clone()
+                } else if m == crate::geometry::SECTION {
+                    shared.section.clone()
+                } else {
+                    match caches.materials.get(&m) {
+                        _ if translucent && m == mat::TRIGGER => shared.trigger.clone(),
+                        Some(MatEntry::Ready { handle, .. }) => handle.clone(),
+                        _ if translucent => shared.trigger.clone(),
+                        _ => shared.opaque.clone(),
+                    }
                 };
-                let editor_only = translucent || yellowhammer_core::document::FaceMaterials::is_tool(&m);
+                let editor_only = b.hole || translucent || yellowhammer_core::document::FaceMaterials::is_tool(&m);
                 children.push((meshes.add(part_mesh(part)), handle, editor_only));
             }
             if children.is_empty() {
@@ -614,9 +664,10 @@ fn spawn_object(
     Some(id)
 }
 
-/// Rebuild everything when the document structure changes, rebuild single
-/// objects when touched (or when a brush moves, since its texture is
-/// world-aligned), and copy transforms of everything else.
+/// Rebuild everything when the document structure changes; rebuild single
+/// objects when they're touched, when a brush moves (its texture is
+/// world-aligned), when a hole touching them changes or when the cutaway
+/// slices them differently; and copy the transforms of everything else.
 #[allow(clippy::too_many_arguments)]
 pub fn sync_scene(
     mut commands: Commands,
@@ -633,68 +684,88 @@ pub fn sync_scene(
     ui: Res<crate::state::UiState>,
 ) {
     let editor = &mut *editor;
+    crate::geometry::set_cut(if editor.doc.is_some() { ui.cut_height } else { None });
     let full = index.built != Some(editor.structure_version);
     if full {
         for e in &existing {
             commands.entity(e).despawn();
         }
         index.entities.clear();
+        crate::geometry::clear();
         editor.touched.clear();
-        if let Some(doc) = &editor.doc {
-            for o in &doc.objects {
-                if let Some(e) = spawn_object(&mut commands, o, &mut meshes, &mut materials, &shared, &mut caches, &mut service) {
-                    index.entities.insert(o.id, (e, o.transform));
-                }
-            }
-        }
         index.built = Some(editor.structure_version);
-        return;
+    }
+    let Some(doc) = &editor.doc else { return };
+    let holes = yellowhammer_core::carve::holes(doc);
+    let stamps: HashMap<ObjectId, u64> = doc.objects.iter().filter(|o| o.is_hole()).map(|o| (o.id, crate::geometry::hole_stamp(o))).collect();
+
+    // objects that are gone
+    let gone: Vec<ObjectId> = index.entities.keys().copied().filter(|id| doc.get(*id).is_none()).collect();
+    for id in gone {
+        if let Some(Drawn { entity: Some(e), .. }) = index.entities.remove(&id) {
+            commands.entity(e).despawn();
+        }
+        crate::geometry::forget(id);
     }
 
-    let Some(doc) = &editor.doc else { return };
-    // brushes whose transform changed need new texture coordinates
     for o in &doc.objects {
-        if let (ObjectKind::Brush(_), Some((_, built))) = (&o.kind, index.entities.get(&o.id)) {
-            if *built != o.transform {
-                editor.touched.insert(o.id);
+        let is_brush = matches!(o.kind, ObjectKind::Brush(_));
+        let touched = editor.touched.remove(&o.id);
+        let rebuild = match index.entities.get(&o.id) {
+            None => true,
+            Some(d) => {
+                touched
+                    || (is_brush
+                        && (d.transform != o.transform
+                            || d.stamp != crate::geometry::outside_stamp(doc, o, &d.bounds, &holes, &stamps)))
             }
-        }
-    }
-    if !editor.touched.is_empty() {
-        let touched: Vec<ObjectId> = editor.touched.drain().collect();
-        for id in touched {
-            if let Some((e, _)) = index.entities.remove(&id) {
+        };
+        if rebuild {
+            if let Some(Drawn { entity: Some(e), .. }) = index.entities.remove(&o.id) {
                 commands.entity(e).despawn();
             }
-            if let Some(o) = doc.get(id) {
-                if let Some(e) = spawn_object(&mut commands, o, &mut meshes, &mut materials, &shared, &mut caches, &mut service) {
-                    index.entities.insert(id, (e, o.transform));
+            let bounds = object_bounds(o);
+            let stamp = if is_brush {
+                crate::geometry::outside_stamp(doc, o, &bounds, &holes, &stamps)
+            } else {
+                0
+            };
+            let entity = spawn_object(&mut commands, doc, &holes, o, &mut meshes, &mut materials, &shared, &mut caches, &mut service);
+            index.entities.insert(
+                o.id,
+                Drawn {
+                    entity,
+                    transform: o.transform,
+                    bounds,
+                    stamp,
+                },
+            );
+        } else if let Some(d) = index.entities.get_mut(&o.id) {
+            if d.transform != o.transform {
+                if let Some(Ok(mut t)) = d.entity.map(|e| transforms.get_mut(e)) {
+                    *t = bevy_transform(o);
                 }
+                d.transform = o.transform;
             }
         }
     }
+    editor.touched.clear();
+
     let zones = if ui.show_triggers {
         Visibility::Inherited
     } else {
         Visibility::Hidden
     };
     for o in &doc.objects {
-        if let (ObjectKind::Brush(b), Some((e, _))) = (&o.kind, index.entities.get(&o.id)) {
-            if is_translucent_class(b.class.as_deref()) {
-                if let Ok(mut v) = visibility.get_mut(*e) {
-                    v.set_if_neq(zones);
-                }
-            }
-        }
-    }
-    for o in &doc.objects {
-        if let Some((e, built)) = index.entities.get_mut(&o.id) {
-            if *built != o.transform {
-                if let Ok(mut t) = transforms.get_mut(*e) {
-                    *t = bevy_transform(o);
-                }
-                *built = o.transform;
-            }
+        let Some(e) = index.entities.get(&o.id).and_then(|d| d.entity) else { continue };
+        let want = match &o.kind {
+            ObjectKind::Brush(b) if is_translucent_class(b.class.as_deref()) => zones,
+            ObjectKind::Brush(_) => continue,
+            _ if crate::geometry::hidden_by_cut(o) => Visibility::Hidden,
+            _ => Visibility::Inherited,
+        };
+        if let Ok(mut v) = visibility.get_mut(e) {
+            v.set_if_neq(want);
         }
     }
 }

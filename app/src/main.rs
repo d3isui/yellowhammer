@@ -3,6 +3,8 @@
 
 mod assets;
 mod branding;
+mod geometry;
+mod handles;
 mod import;
 mod picking;
 mod preview;
@@ -50,6 +52,7 @@ fn main() {
             Update,
             (
                 viewport::camera_controls,
+                handles::update_handles,
                 viewport::pointer_interaction,
                 viewport::keyboard_shortcuts,
                 import::handle_file_drops,
@@ -70,7 +73,7 @@ fn main() {
 fn open_from_args(mut editor: ResMut<state::Editor>, mut ui: ResMut<state::UiState>) {
     if let Some(arg) = std::env::args().nth(1) {
         match editor.open(std::path::PathBuf::from(&arg)) {
-            Ok(()) => ui.top_view_request = true,
+            Ok(()) => ui.angled_view_request = true,
             Err(e) => editor.status = format!("Couldn't open {arg}: {e}"),
         }
     }

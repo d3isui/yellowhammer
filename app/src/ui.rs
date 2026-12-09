@@ -426,7 +426,7 @@ fn wizard_window(ctx: &egui::Context, editor: &mut Editor, st: &mut UiState, lib
         };
         editor.set_doc(doc, None);
         editor.status = "Your map is ready. Drag shapes from the left onto the map, or press Compile & Play to try it in TF2.".into();
-        st.top_view_request = true;
+        st.angled_view_request = true;
         close = true;
     }
     if close {
@@ -2307,7 +2307,7 @@ fn open_window(ctx: &egui::Context, editor: &mut Editor, st: &mut UiState) {
         match editor.open(p) {
             Ok(()) => {
                 open = false;
-                st.top_view_request = true;
+                st.angled_view_request = true;
             }
             Err(e) => editor.status = format!("Couldn't open: {e}"),
         }

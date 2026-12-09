@@ -48,6 +48,8 @@ pub struct Editor {
     pub issues_stale: bool,
     pub snap: bool,
     pub status: String,
+    /// Copied objects (Ctrl+C), as they were when copied.
+    pub clipboard: Vec<yellowhammer_core::MapObject>,
 }
 
 impl Editor {
@@ -146,10 +148,32 @@ impl Editor {
         format!("That object is locked ({reason}).")
     }
 
-    /// Select just this object (or nothing).
+    /// Select this object, and everything grouped with it (or nothing).
     pub fn select(&mut self, id: Option<ObjectId>) {
         self.selection = id;
         self.multi.clear();
+        self.expand_groups();
+    }
+
+    /// Select just this object, even if it's part of a group.
+    pub fn select_single(&mut self, id: Option<ObjectId>) {
+        self.selection = id;
+        self.multi.clear();
+    }
+
+    /// Grows the selection to whole groups.
+    fn expand_groups(&mut self) {
+        let Some(doc) = &self.doc else { return };
+        let sets: Vec<u32> = self.selected().iter().filter_map(|id| doc.get(*id)).map(|o| o.set).filter(|s| *s != 0).collect();
+        if sets.is_empty() {
+            return;
+        }
+        let more: Vec<ObjectId> = doc.objects.iter().filter(|o| sets.contains(&o.set)).map(|o| o.id).collect();
+        for id in more {
+            if !self.is_selected(id) {
+                self.multi.push(id);
+            }
+        }
     }
 
     /// Everything selected, main object first.
@@ -169,8 +193,10 @@ impl Editor {
             self.multi.remove(i);
         } else if self.selection.is_none() {
             self.selection = Some(id);
+            self.expand_groups();
         } else {
             self.multi.push(id);
+            self.expand_groups();
         }
     }
 
@@ -188,6 +214,7 @@ impl Editor {
                 }
             }
         }
+        self.expand_groups();
     }
 
     /// Selected objects that may be moved (not locked).
@@ -259,9 +286,50 @@ impl Editor {
         };
     }
 
+    /// Adds copies of `originals`, moved by `offset`, and selects them.
+    /// Copies of things that were grouped together stay grouped (as a new group).
+    fn insert_copies(&mut self, originals: &[yellowhammer_core::MapObject], offset: yellowhammer_core::Vec3) -> Vec<ObjectId> {
+        let Some(d) = &mut self.doc else { return vec![] };
+        let mut next_set = d.objects.iter().map(|o| o.set).max().unwrap_or(0);
+        let mut remap: Vec<(u32, u32)> = Vec::new();
+        let mut copies = Vec::new();
+        for o in originals {
+            let mut c = o.clone();
+            c.transform.origin += offset;
+            c.locked = false;
+            if !c.name.ends_with(" copy") {
+                c.name = format!("{} copy", c.name);
+            }
+            if c.set != 0 {
+                let old = c.set;
+                c.set = match remap.iter().find(|(from, _)| *from == old) {
+                    Some((_, to)) => *to,
+                    None => {
+                        next_set += 1;
+                        remap.push((old, next_set));
+                        next_set
+                    }
+                };
+            }
+            copies.push(d.add(c));
+        }
+        for c in &copies {
+            self.touched.insert(*c);
+        }
+        self.selection = None;
+        self.multi.clear();
+        self.select_many(&copies, false);
+        copies
+    }
+
+    fn movable_objects(&self) -> Vec<yellowhammer_core::MapObject> {
+        let Some(doc) = &self.doc else { return vec![] };
+        self.movable_selected().iter().filter_map(|id| doc.get(*id).cloned()).collect()
+    }
+
     pub fn duplicate_selected(&mut self) {
-        let ids = self.movable_selected();
-        if ids.is_empty() {
+        let originals = self.movable_objects();
+        if originals.is_empty() {
             if self.selection.is_some() {
                 self.status = "Locked pieces (the hull, the payload cart) can't be duplicated; drag a Wall or Block from Shapes instead.".into();
             }
@@ -269,21 +337,227 @@ impl Editor {
         }
         let g = self.grid().max(16.0) * 2.0;
         self.checkpoint();
-        let mut copies = Vec::new();
+        let copies = self.insert_copies(&originals, yellowhammer_core::Vec3::new(g, g, 0.0));
+        self.status = match copies.len() {
+            1 => "Duplicated. Drag the copy where you want it.".into(),
+            n => format!("Duplicated {n} objects. Drag any of them to move the copies together."),
+        };
+    }
+
+    /// Ctrl+C.
+    pub fn copy_selected(&mut self) {
+        let objs = self.movable_objects();
+        if objs.is_empty() {
+            return;
+        }
+        self.status = match objs.len() {
+            1 => "Copied. Ctrl+V pastes it under the cursor.".into(),
+            n => format!("Copied {n} objects. Ctrl+V pastes them under the cursor."),
+        };
+        self.clipboard = objs;
+    }
+
+    /// Ctrl+V: paste what was copied, centred on `at` (or beside the originals).
+    pub fn paste(&mut self, at: Option<yellowhammer_core::Vec3>) {
+        if self.clipboard.is_empty() || self.doc.is_none() {
+            return;
+        }
+        let objs = self.clipboard.clone();
+        let g = self.grid().max(1.0);
+        let (mut lo, mut hi) = (objs[0].transform.origin, objs[0].transform.origin);
+        for o in &objs {
+            lo = lo.min(o.transform.origin);
+            hi = hi.max(o.transform.origin);
+        }
+        let offset = match at {
+            Some(p) => {
+                let snap = |v: f64| (v / g).round() * g;
+                yellowhammer_core::Vec3::new(snap(p.x - (lo.x + hi.x) / 2.0), snap(p.y - (lo.y + hi.y) / 2.0), 0.0)
+            }
+            None => yellowhammer_core::Vec3::new(g.max(16.0) * 2.0, g.max(16.0) * 2.0, 0.0),
+        };
+        self.checkpoint();
+        let n = self.insert_copies(&objs, offset).len();
+        self.status = if n == 1 { "Pasted.".into() } else { format!("Pasted {n} objects.") };
+    }
+
+    /// Move the movable selection by `delta` (arrow keys, PageUp/PageDown).
+    pub fn nudge(&mut self, delta: yellowhammer_core::Vec3) {
+        let ids = self.movable_selected();
+        if ids.is_empty() {
+            return;
+        }
+        self.checkpoint();
         if let Some(d) = &mut self.doc {
             for id in &ids {
-                if let Some(new) = d.duplicate(*id, yellowhammer_core::Vec3::new(g, g, 0.0)) {
-                    copies.push(new);
+                if let Some(o) = d.get_mut(*id) {
+                    o.transform.origin += delta;
                 }
             }
         }
-        for c in &copies {
-            self.touched.insert(*c);
+        self.moved();
+    }
+
+    /// Ctrl+G: make the selection one group.
+    pub fn group_selected(&mut self) {
+        let ids = self.movable_selected();
+        if ids.len() < 2 {
+            self.status = "Select two or more things to group them (Shift+click, or drag a box round them).".into();
+            return;
         }
-        self.select_many(&copies, false);
-        if copies.len() > 1 {
-            self.status = format!("Duplicated {} objects. Drag any of them to move the copies together.", copies.len());
+        self.checkpoint();
+        if let Some(d) = &mut self.doc {
+            d.group_objects(&ids);
         }
+        self.status = format!("Grouped {} objects: click any of them to select them all. Ctrl+Shift+G splits them up again.", ids.len());
+    }
+
+    /// Ctrl+Shift+G.
+    pub fn ungroup_selected(&mut self) {
+        let ids = self.selected();
+        let grouped = self.doc.as_ref().is_some_and(|d| ids.iter().any(|id| d.get(*id).is_some_and(|o| o.set != 0)));
+        if !grouped {
+            self.status = "Nothing here is grouped.".into();
+            return;
+        }
+        self.checkpoint();
+        let n = self.doc.as_mut().map(|d| d.ungroup_objects(&ids)).unwrap_or(0);
+        self.status = format!("Ungrouped {n} objects.");
+    }
+
+    /// Is anything in the selection part of a group?
+    pub fn selection_grouped(&self) -> bool {
+        self.doc
+            .as_ref()
+            .is_some_and(|d| self.selected().iter().any(|id| d.get(*id).is_some_and(|o| o.set != 0)))
+    }
+
+    /// Are the selected shapes holes? `None` if no plain shape is selected.
+    pub fn selection_is_hole(&self) -> Option<bool> {
+        let doc = self.doc.as_ref()?;
+        let mut any = None;
+        for id in self.movable_selected() {
+            if let Some(yellowhammer_core::ObjectKind::Brush(b)) = doc.get(id).map(|o| &o.kind) {
+                if b.class.is_none() || b.class.as_deref() == Some("func_detail") {
+                    any = Some(any.unwrap_or(true) && b.hole);
+                }
+            }
+        }
+        any
+    }
+
+    /// Turn the selected shapes into holes (cut-outs) or back into solids.
+    pub fn set_hole(&mut self, hole: bool) {
+        let Some(doc) = &self.doc else { return };
+        let ids: Vec<ObjectId> = self
+            .movable_selected()
+            .into_iter()
+            .filter(|id| {
+                matches!(doc.get(*id).map(|o| &o.kind), Some(yellowhammer_core::ObjectKind::Brush(b))
+                    if b.hole != hole && (b.class.is_none() || b.class.as_deref() == Some("func_detail")))
+            })
+            .collect();
+        if ids.is_empty() {
+            if self.selection.is_some() && self.selection_is_hole().is_none() {
+                self.status = "Only shapes can be holes (not props, items or zones).".into();
+            }
+            return;
+        }
+        self.checkpoint();
+        let mut dug = false;
+        if let Some(d) = &mut self.doc {
+            for id in &ids {
+                if let Some(o) = d.get_mut(*id) {
+                    let below = o.transform.origin.z < -1.0;
+                    if let yellowhammer_core::ObjectKind::Brush(b) = &mut o.kind {
+                        b.hole = hole;
+                        if hole {
+                            // holes are plain cut-outs, not detail brushes
+                            b.class = None;
+                        }
+                    }
+                    dug |= hole && below;
+                }
+            }
+            if dug {
+                dug = yellowhammer_core::ground::ensure_diggable(d);
+            }
+        }
+        for id in &ids {
+            self.touch(*id);
+        }
+        if dug {
+            self.structure_version += 1;
+        }
+        self.status = if hole {
+            "Now a hole: it cuts an opening in whatever it overlaps. Press S to make it solid again.".into()
+        } else {
+            "Solid again.".into()
+        };
+    }
+
+    /// D: let the selection fall (or rise) to rest on whatever is under it.
+    pub fn drop_to_floor(&mut self) {
+        let ids = self.movable_selected();
+        let Some(doc) = &self.doc else { return };
+        if ids.is_empty() {
+            return;
+        }
+        // lowest point of the selection, and the surface under its middle
+        let boxes: Vec<yellowhammer_core::Aabb> = ids.iter().filter_map(|id| doc.get(*id)).map(crate::scene::object_bounds).collect();
+        let Some(all) = boxes.into_iter().reduce(|a, b| yellowhammer_core::Aabb::new(a.min.min(b.min), a.max.max(b.max))) else { return };
+        let probe = yellowhammer_core::Vec3::new(all.center().x, all.center().y, all.min.z + 1.0);
+        // look for a floor that isn't part of the selection itself
+        let hits = crate::picking::raycast(doc, probe + yellowhammer_core::Vec3::new(0.0, 0.0, 4096.0), yellowhammer_core::Vec3::new(0.0, 0.0, -1.0), crate::picking::Purpose::Surface);
+        let floor = hits
+            .iter()
+            .filter(|h| !ids.contains(&h.id) && h.normal.z > 0.5 && h.point.z <= all.min.z + 4096.0)
+            .map(|h| h.point.z)
+            .filter(|z| *z <= all.max.z)
+            .fold(f64::NEG_INFINITY, f64::max);
+        let floor = if floor.is_finite() { floor } else { 0.0 };
+        let dz = floor - all.min.z;
+        if dz.abs() < 1e-6 {
+            self.status = "Already resting on the surface below.".into();
+            return;
+        }
+        self.nudge(yellowhammer_core::Vec3::new(0.0, 0.0, dz));
+        self.status = "Dropped onto the surface below.".into();
+    }
+
+    /// Line the selected objects up. `axis`: 0 = X, 1 = Y, 2 = height.
+    /// `side`: -1 = low edges, 0 = centres, 1 = high edges.
+    pub fn align_selected(&mut self, axis: usize, side: i8) {
+        let ids = self.movable_selected();
+        let Some(doc) = &self.doc else { return };
+        if ids.len() < 2 {
+            self.status = "Select two or more things to line them up.".into();
+            return;
+        }
+        let boxes: Vec<(ObjectId, yellowhammer_core::Aabb)> = ids.iter().filter_map(|id| doc.get(*id).map(|o| (*id, crate::scene::object_bounds(o)))).collect();
+        let comp = |v: yellowhammer_core::Vec3| [v.x, v.y, v.z][axis];
+        let at = |b: &yellowhammer_core::Aabb| match side {
+            -1 => comp(b.min),
+            1 => comp(b.max),
+            _ => comp(b.center()),
+        };
+        let all = boxes.iter().map(|b| b.1).reduce(|a, b| yellowhammer_core::Aabb::new(a.min.min(b.min), a.max.max(b.max))).unwrap();
+        let target = at(&all);
+        self.checkpoint();
+        if let Some(d) = &mut self.doc {
+            for (id, b) in &boxes {
+                let delta = target - at(b);
+                if let Some(o) = d.get_mut(*id) {
+                    match axis {
+                        0 => o.transform.origin.x += delta,
+                        1 => o.transform.origin.y += delta,
+                        _ => o.transform.origin.z += delta,
+                    }
+                }
+            }
+        }
+        self.moved();
+        self.status = format!("Lined up {} objects.", boxes.len());
     }
 
     pub fn refresh_issues(&mut self) {
@@ -447,6 +721,8 @@ pub struct UiState {
     pub hover_point: Option<yellowhammer_core::Vec3>,
     /// Where the dragged explorer item would be placed.
     pub drop_origin: Option<yellowhammer_core::Vec3>,
+    /// Which way it would face (doors turn to the wall they're dropped on).
+    pub drop_yaw: f64,
     /// Shape (and face) under the cursor, for material drags.
     pub hover_target: Option<(yellowhammer_core::ObjectId, Option<yellowhammer_core::shapes::FaceRole>)>,
     /// Draw and click trigger volumes (respawn rooms, capture zones...).
@@ -474,6 +750,9 @@ pub struct UiState {
     pub focus_request: bool,
     pub top_view_request: bool,
     pub angled_view_request: bool,
+    /// Look at the middle of the view from this direction (Source space,
+    /// pointing from what's looked at toward the camera): the view cube.
+    pub view_dir_request: Option<yellowhammer_core::Vec3>,
     /// An inspector drag is in progress (one undo step for the whole drag).
     pub edit_session: bool,
     pub doctor: Option<Vec<(String, Result<String, String>)>>,
@@ -481,6 +760,17 @@ pub struct UiState {
     pub tile_size: f32,
     pub show_clutter: bool,
     pub drag_thumb: Option<crate::assets::ThumbKey>,
+    /// Cutaway: hide everything above this height, to see and work inside
+    /// buildings and tunnels (`None`: show the whole map).
+    pub cut_height: Option<f64>,
+    /// The cutaway height last used (what C brings back).
+    pub last_cut: f64,
+    /// Handles on the selected object (see [`crate::handles`]).
+    pub handles: Vec<crate::handles::Handle>,
+    pub readouts: Vec<crate::handles::Readout>,
+    /// Handle under the cursor, and the one being dragged.
+    pub hot_handle: Option<crate::handles::HandleKind>,
+    pub active_handle: Option<crate::handles::HandleKind>,
 }
 
 impl UiState {
@@ -507,6 +797,7 @@ impl Default for UiState {
             place_at_view: None,
             hover_point: None,
             drop_origin: None,
+            drop_yaw: 0.0,
             hover_target: None,
             show_triggers: true,
             marquee: None,
@@ -527,12 +818,19 @@ impl Default for UiState {
             focus_request: false,
             top_view_request: false,
             angled_view_request: false,
+            view_dir_request: None,
             edit_session: false,
             doctor: None,
             grid_view: true,
             tile_size: 84.0,
             show_clutter: false,
             drag_thumb: None,
+            cut_height: None,
+            last_cut: 160.0,
+            handles: Vec::new(),
+            readouts: Vec::new(),
+            hot_handle: None,
+            active_handle: None,
         }
     }
 }
