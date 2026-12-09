@@ -20,6 +20,7 @@ USAGE:
                       [--lighting day|overcast|sunset|night|snow]
                       [--spawns <n>] [--spawn-light none|dim|normal|bright|very-bright]
                       [--points <n>] [--round-time <s>] [--setup-time <s>] [--time-per-point <s>]
+                      [--ground flat|shallow|medium|deep]
                       [--out <dir>]
       --mode cp is symmetric control points (3 or 5), ad is attack/defend (1-5 points),
       pl is payload (--points = checkpoints, 1-5).
@@ -124,6 +125,14 @@ fn cmd_new(args: &[String]) -> Result<(), String> {
             .map(|l| l.1)
             .ok_or("--spawn-light must be none, dim, normal, bright or very-bright")?,
     };
+    let ground_depth = match arg_value(args, "--ground").as_deref() {
+        None => yellowhammer_core::ground::DEFAULT_DEPTH,
+        Some("flat" | "none" | "0") => 0.0,
+        Some("shallow") => 128.0,
+        Some("medium") => 256.0,
+        Some("deep") => 512.0,
+        Some(v) => v.parse::<f64>().ok().filter(|d| (0.0..=yellowhammer_core::ground::MAX_DEPTH).contains(d)).ok_or("--ground must be flat, shallow, medium, deep or a depth in units (up to 1024)")?,
+    };
     let cfg = WizardConfig {
         name: name.clone(),
         mode,
@@ -138,6 +147,7 @@ fn cmd_new(args: &[String]) -> Result<(), String> {
         lighting,
         spawns_per_team: spawns,
         spawn_light,
+        ground_depth,
         cp_style,
         cp_points: cp_style.clamp_points(points),
         pl_checkpoints: points.clamp(1, 5),

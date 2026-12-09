@@ -12,11 +12,13 @@
 //! editor and tests all share it.
 
 pub mod assets;
+pub mod carve;
 pub mod catalog;
 pub mod document;
 pub mod export;
 pub mod footprint;
 pub mod geom;
+pub mod ground;
 pub mod install;
 pub mod lights;
 pub mod objectives;

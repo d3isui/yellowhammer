@@ -3,11 +3,15 @@
 
 mod assets;
 mod branding;
+mod geometry;
+mod handles;
 mod import;
+mod overlay;
 mod picking;
 mod preview;
 mod scene;
 mod state;
+mod theme;
 mod ui;
 mod viewport;
 
@@ -34,10 +38,11 @@ fn main() {
             auto_create_primary_context: false,
             ..default()
         })
-        .insert_resource(ClearColor(Color::srgb(0.11, 0.12, 0.14)))
+        .insert_resource(ClearColor(Color::srgb(0.102, 0.110, 0.129)))
         .insert_resource(state::Editor::new())
         .insert_resource(library)
         .insert_resource(service)
+        .init_gizmo_group::<viewport::XRay>()
         .init_resource::<ui::ThumbTextures>()
         .init_resource::<scene::AssetCaches>()
         .init_resource::<state::UiState>()
@@ -50,6 +55,7 @@ fn main() {
             Update,
             (
                 viewport::camera_controls,
+                handles::update_handles,
                 viewport::pointer_interaction,
                 viewport::keyboard_shortcuts,
                 import::handle_file_drops,
@@ -70,7 +76,7 @@ fn main() {
 fn open_from_args(mut editor: ResMut<state::Editor>, mut ui: ResMut<state::UiState>) {
     if let Some(arg) = std::env::args().nth(1) {
         match editor.open(std::path::PathBuf::from(&arg)) {
-            Ok(()) => ui.top_view_request = true,
+            Ok(()) => ui.angled_view_request = true,
             Err(e) => editor.status = format!("Couldn't open {arg}: {e}"),
         }
     }

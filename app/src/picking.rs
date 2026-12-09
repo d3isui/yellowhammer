@@ -169,20 +169,21 @@ fn ray_triangles(o: SVec3, d: SVec3, tris: &[[f32; 3]]) -> Option<(f64, SVec3)> 
 
 /// Faces you can't see in the editor (and that nothing should rest on).
 fn invisible_material(m: &str) -> bool {
-    [mat::SKYBOX, mat::TRIGGER, mat::CLIP, mat::PLAYER_CLIP, mat::NODRAW].contains(&m.to_lowercase().as_str())
+    [mat::SKYBOX, mat::TRIGGER, mat::CLIP, mat::PLAYER_CLIP, mat::NODRAW, crate::geometry::SECTION].contains(&m.to_lowercase().as_str())
 }
 
 fn hit_object(o: &MapObject, ro: SVec3, rd: SVec3, purpose: Purpose) -> Option<(f64, SVec3, Option<FaceRole>)> {
     match &o.kind {
-        ObjectKind::Brush(b) => o
-            .world_solids()
+        // what's drawn: holes cut out, and nothing above the cutaway
+        ObjectKind::Brush(_) => crate::geometry::pieces(o)
             .iter()
-            .filter_map(|p| {
+            .filter_map(|piece| {
+                let p = &piece.poly;
                 let (t, n, fi) = ray_convex(ro, rd, p)?;
                 // a ray stops only on faces you can see (e.g. a floor's dev-textured
                 // top, not its nodraw underside); clips stay clickable
                 let role = p.faces[fi].role;
-                (purpose == Purpose::Select || !invisible_material(b.materials.for_role(role))).then_some((t, n, Some(role)))
+                (purpose == Purpose::Select || !invisible_material(&piece.mats[fi])).then_some((t, n, Some(role)))
             })
             .min_by(|a, b| a.0.total_cmp(&b.0)),
         _ => {
@@ -218,15 +219,21 @@ pub fn raycast(doc: &MapDocument, o: SVec3, d: SVec3, purpose: Purpose) -> Vec<H
 pub fn raycast_filtered(doc: &MapDocument, o: SVec3, d: SVec3, purpose: Purpose, with_triggers: bool) -> Vec<Hit> {
     let mut hits = Vec::new();
     for obj in &doc.objects {
-        let is_trigger = matches!(&obj.kind, ObjectKind::Brush(b) if is_translucent_class(b.class.as_deref()));
-        if is_trigger && !with_triggers {
+        let is_zone = matches!(&obj.kind, ObjectKind::Brush(b) if is_translucent_class(b.class.as_deref()));
+        if is_zone && !with_triggers {
             continue;
         }
+        if crate::geometry::hidden_by_cut(obj) {
+            continue;
+        }
+        // holes are see-through volumes too: things inside them come first
+        let is_hole = obj.is_hole();
+        let is_trigger = is_zone || is_hole;
         let sky = matches!(&obj.kind, ObjectKind::Brush(b) if b.materials.base == mat::SKYBOX);
         let ok = match purpose {
             Purpose::Select => !obj.locked && !sky,
             Purpose::Surface => match &obj.kind {
-                ObjectKind::Brush(b) => !is_translucent_class(b.class.as_deref()),
+                ObjectKind::Brush(b) => !b.hole && !is_translucent_class(b.class.as_deref()),
                 ObjectKind::Prop(_) => true,
                 ObjectKind::Entity(_) => false,
             },

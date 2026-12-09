@@ -158,6 +158,23 @@ pub enum Shape {
     /// Upright prisms from convex outlines (local X/Y, counter-clockwise),
     /// all the same height: one object made of several pieces.
     Prism { pieces: Vec<Vec<(f64, f64)>>, height: f64 },
+    /// Hollow box: walls `wall` thick, with an optional floor and ceiling
+    /// slab. `open` leaves sides out (see [`Shape::OPEN_NEG_X`] and friends),
+    /// which turns a room into a corridor.
+    Room {
+        size: Vec3,
+        wall: f64,
+        floor: bool,
+        ceiling: bool,
+        open: u8,
+    },
+    /// Solid with a flat bottom and a rounded top, running along Y: a tunnel
+    /// bore when used as a hole, a hut or hangar when solid.
+    Vault { size: Vec3, sides: u32 },
+    /// Upside-down ramp: flat on top, with a sloped underside that is as deep
+    /// as the full height at the +X end and nothing at the -X end. As a hole
+    /// sunk into the ground it cuts a ramp leading down toward +X.
+    Overhang { size: Vec3 },
 }
 
 /// An adjustable shape setting, for the inspector.
@@ -178,6 +195,12 @@ pub enum ShapeParam<'a> {
 }
 
 impl Shape {
+    /// Bits of a room's `open`: which sides have no wall.
+    pub const OPEN_NEG_X: u8 = 1;
+    pub const OPEN_POS_X: u8 = 2;
+    pub const OPEN_NEG_Y: u8 = 4;
+    pub const OPEN_POS_Y: u8 = 8;
+
     pub fn kind_name(&self) -> &'static str {
         match self {
             Shape::Block { .. } => "Block",
@@ -197,6 +220,10 @@ impl Shape {
             Shape::Star { .. } => "Star",
             Shape::SpiralStairs { .. } => "Spiral stairs",
             Shape::Prism { .. } => "Prism",
+            Shape::Room { open, .. } if *open != 0 => "Corridor",
+            Shape::Room { .. } => "Room",
+            Shape::Vault { .. } => "Vault",
+            Shape::Overhang { .. } => "Sloped cut",
         }
     }
 
@@ -210,7 +237,20 @@ impl Shape {
             max: 64,
         };
         match self {
-            Shape::Block { .. } | Shape::Ramp { .. } | Shape::Roof { .. } | Shape::Prism { .. } => vec![],
+            Shape::Block { .. } | Shape::Ramp { .. } | Shape::Roof { .. } | Shape::Prism { .. } | Shape::Overhang { .. } => vec![],
+            Shape::Room { wall, .. } => vec![Float {
+                label: "Wall thickness",
+                value: wall,
+                min: 8.0,
+                max: 64.0,
+                speed: 8.0,
+            }],
+            Shape::Vault { sides: n, .. } => vec![Int {
+                label: "Roundness",
+                value: n,
+                min: 2,
+                max: 24,
+            }],
             Shape::Stairs { steps, .. } => vec![Int {
                 label: "Steps",
                 value: steps,
@@ -338,6 +378,9 @@ impl Shape {
             | Shape::Tube { size, .. }
             | Shape::RoundedBlock { size, .. }
             | Shape::Star { size, .. }
+            | Shape::Room { size, .. }
+            | Shape::Vault { size, .. }
+            | Shape::Overhang { size }
             | Shape::SpiralStairs { size, .. } => size,
         }
     }
@@ -364,6 +407,9 @@ impl Shape {
             | Shape::Tube { size, .. }
             | Shape::RoundedBlock { size, .. }
             | Shape::Star { size, .. }
+            | Shape::Room { size, .. }
+            | Shape::Vault { size, .. }
+            | Shape::Overhang { size }
             | Shape::SpiralStairs { size, .. } => *size = s,
             Shape::Prism { pieces, height } => {
                 let all: Vec<(f64, f64)> = pieces.iter().flatten().copied().collect();
@@ -441,6 +487,30 @@ impl Shape {
                 vec![extrude_xz(&tri, -hy, hy)].into_iter().flatten().collect()
             }
             Shape::Arch { size, thickness, sides } => arch(size, thickness, sides),
+            Shape::Room {
+                size,
+                wall,
+                floor,
+                ceiling,
+                open,
+            } => room(size, wall, floor, ceiling, open),
+            Shape::Vault { size, sides } => {
+                let (hx, hy) = (size.x / 2.0, size.y / 2.0);
+                let rise = hx.min(size.z);
+                let spring = size.z - rise;
+                let n = sides.clamp(2, 24);
+                let mut poly = vec![(-hx, 0.0), (hx, 0.0)];
+                for k in 0..=n {
+                    let a = std::f64::consts::PI * k as f64 / n as f64;
+                    poly.push((hx * a.cos(), spring + rise * a.sin()));
+                }
+                extrude_xz(&poly, -hy, hy).into_iter().collect()
+            }
+            Shape::Overhang { size } => {
+                let (hx, hy) = (size.x / 2.0, size.y / 2.0);
+                let tri = [(-hx, size.z), (hx, 0.0), (hx, size.z)];
+                extrude_xz(&tri, -hy, hy).into_iter().collect()
+            }
             Shape::QuarterPipe { size, sides } => {
                 let (hx, hy) = (size.x / 2.0, size.y / 2.0);
                 let rect = [-hx, 0.0, hx, size.z];
@@ -740,6 +810,51 @@ fn is_convex(p: &[P2]) -> bool {
     };
     let s: Vec<f64> = (0..n).map(cross).collect();
     s.iter().all(|&c| c >= -1e-9) || s.iter().all(|&c| c <= 1e-9)
+}
+
+/// The inside of a room: (min, max) of the empty space, in local coordinates.
+pub fn room_interior(size: Vec3, wall: f64, floor: bool, ceiling: bool, open: u8) -> (Vec3, Vec3) {
+    let (hx, hy) = (size.x / 2.0, size.y / 2.0);
+    let w = wall.clamp(1.0, (hx.min(hy) - 1.0).max(1.0));
+    let t = w.min((size.z / 2.0 - 1.0).max(1.0));
+    let side = |bit: u8| if open & bit == 0 { w } else { 0.0 };
+    (
+        Vec3::new(-hx + side(Shape::OPEN_NEG_X), -hy + side(Shape::OPEN_NEG_Y), if floor { t } else { 0.0 }),
+        Vec3::new(hx - side(Shape::OPEN_POS_X), hy - side(Shape::OPEN_POS_Y), size.z - if ceiling { t } else { 0.0 }),
+    )
+}
+
+/// Hollow box. The Y walls run the full length; the X walls fit between
+/// them; the floor and ceiling slabs fill the space inside the walls (and
+/// reach the edge on open sides), so no two pieces overlap.
+fn room(size: Vec3, wall: f64, floor: bool, ceiling: bool, open: u8) -> Vec<Polyhedron> {
+    let (hx, hy) = (size.x / 2.0, size.y / 2.0);
+    let (lo, hi) = room_interior(size, wall, floor, ceiling, open);
+    let mut out = Vec::new();
+    let mut add = |a: Vec3, b: Vec3| {
+        if b.x - a.x >= 1.0 && b.y - a.y >= 1.0 && b.z - a.z >= 1.0 {
+            out.push(Polyhedron::aabb(a, b));
+        }
+    };
+    if open & Shape::OPEN_NEG_Y == 0 {
+        add(Vec3::new(-hx, -hy, 0.0), Vec3::new(hx, lo.y, size.z));
+    }
+    if open & Shape::OPEN_POS_Y == 0 {
+        add(Vec3::new(-hx, hi.y, 0.0), Vec3::new(hx, hy, size.z));
+    }
+    if open & Shape::OPEN_NEG_X == 0 {
+        add(Vec3::new(-hx, lo.y, 0.0), Vec3::new(lo.x, hi.y, size.z));
+    }
+    if open & Shape::OPEN_POS_X == 0 {
+        add(Vec3::new(hi.x, lo.y, 0.0), Vec3::new(hx, hi.y, size.z));
+    }
+    if floor {
+        add(Vec3::new(lo.x, lo.y, 0.0), Vec3::new(hi.x, hi.y, lo.z));
+    }
+    if ceiling {
+        add(Vec3::new(lo.x, lo.y, hi.z), Vec3::new(hi.x, hi.y, size.z));
+    }
+    out
 }
 
 fn arch(size: Vec3, thickness: f64, segments: u32) -> Vec<Polyhedron> {

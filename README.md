@@ -8,13 +8,18 @@ find Hammer heavy. It works on Linux first (Arch/CachyOS tested paths) and on Wi
 1. **Guided start.** Pick a game mode, size, map shape, sky, lighting and
    spawn settings. Yellowhammer builds a sealed, playable starting map with spawn
    rooms, doors, resupply, the objective, and lighting already set up.
-2. **Drag and drop.** Drag shapes (blocks, walls, platforms, ramps, stairs, pillars),
-   gameplay items (health, ammo, spawns, lights) and TF2 props from the explorer onto the
-   map. Then move, rotate, resize and scale them.
-3. **Plain-language checks.** Problems like leaks, missing spawns or unlinked capture zones
+2. **Drag and drop.** Drag rooms, corridors, doors, shapes, gameplay items (health,
+   ammo, spawns, lights) and TF2 props from the library onto the map. Then move, turn
+   and resize them with the handles on the object itself.
+3. **Buildings and tunnels, not just flat ground.** Rooms are hollow and light
+   themselves. Doors, windows, pits and tunnels are *cut-outs*: put one in a wall, a
+   hill or the ground and it cuts an opening there.
+4. **Plain-language checks.** Problems like leaks, missing spawns or unlinked capture zones
    are explained before you compile.
-4. **One-click Compile & Play.** Runs VBSP/VVIS/VRAD (through Wine on Linux),
+5. **One-click Compile & Play.** Runs VBSP/VVIS/VRAD (through Wine on Linux),
    copies the map into `tf/maps` and launches TF2 on it.
+
+<p align="center"><img src="docs/images/editor.png" alt="The editor with the cutaway on: two rooms with doors and a window, a pit and an underground tunnel" width="900"></p>
 
 Game modes: **King of the Hill**, **Capture the Flag**, **Control Points** (symmetric
 3CP/5CP and attack/defend) and **Payload**.
@@ -37,8 +42,9 @@ Fortress 2 installed through Steam.
 
 ```
 crates/vmf               KeyValues (VMF/VMT/VDF) reader + writer, no deps
-crates/yellowhammer-core     map model, shapes, KOTH/CTF generator, validator,
-                         VMF export, project files, TF2/VPK discovery, VTF writer
+crates/yellowhammer-core     map model, shapes, cut-outs (carve), ground, map
+                         generator, validator, VMF export, project files,
+                         TF2/VPK discovery, VTF writer
 crates/yellowhammer-compile  compiler discovery, Wine wrapping, compile pipeline, launch
 crates/yellowhammer-assets   reads TF2 materials (VMT), textures (VTF) and models (MDL)
                          from loose files and VPKs; renders explorer thumbnails
@@ -101,6 +107,7 @@ Other overrides:
 
 ```sh
 yellowhammer-cli new meadow --mode koth --size medium --layout hill --sky sky_well_01
+yellowhammer-cli new quarry --ground deep   # flat, shallow, medium (default) or deep
 yellowhammer-cli validate koth_meadow.yhmap
 yellowhammer-cli compile koth_meadow.yhmap --fast --run
 yellowhammer-cli skies     # which sky names exist in your install
@@ -245,105 +252,92 @@ material and steep faces its *side* material. For example, drop rock on a hill, 
 Shift+drop grass on its top: every gentle slope turns to grass and the steep sides
 stay rock.
 
+## Building: rooms, cut-outs and ground
+
+The **Build** tab of the library is where a map stops being flat.
+
+**Buildings** are hollow pieces you can walk into, each one object: *Room* (four
+walls and a roof), *Walled yard* (no roof), *Upper floor* (its own floor, for stacking),
+*Corridor* and *Tunnel* (open at both ends), *Floor slab* and *Staircase*. Select a
+room and the panel on the right offers a roof, a floor of its own, which sides are
+open, the wall thickness and its lights. Rooms and tunnels light themselves; choose
+how bright under **Lights**, or *None* to do it by hand.
+
+**Cut-outs** remove whatever they overlap, the way holes do in TinkerCAD. Drop a
+*Door*, *Wide door*, *Arched door* or *Window* on a wall and it turns to face out of
+that wall and cuts through it. *Tunnel cut* bores a round passage through a hill or a
+thick wall, *Box cut* is a plain block of nothing, and *Pit*, *Trench*, *Ramp down* and
+*Underground tunnel* dig into the ground. Any shape can be made a cut-out (**H**, or
+*Hole* in the top bar) and turned back (**S**, *Solid*), so a cylinder is a round
+window and a dome is a crater. Cut-outs show as a blue outline, including through walls
+and ground, so the buried ones can still be found and selected. Drag a texture onto a
+cut-out to line the opening with it.
+
+A cut-out belongs to the thing it cuts most: move, turn, lift, duplicate or delete a
+room and its doors and windows go with it. A pit in the ground stays where it is.
+
+Nothing is carved up in the project itself. A door is still a door you can drag along
+the wall, resize or delete; the wall is cut into plain convex brushes only when the map
+is exported, which is what Source needs.
+
+**Ground.** New maps have ground you can dig into (256 units by default; *Ground* in
+the wizard and under Map settings: flat, shallow, medium or deep). Dropping a pit on a
+flat map gives it ground automatically. *Raised ground* and *Cliff* go the other way,
+and *Bridge* crosses the gaps.
+
+**Seeing inside.** Press **C** (or the knife button beside the map) for the cutaway:
+everything above a height is hidden, like lifting the roofs off, and **[** and **]**
+(or the slider) move that height. From outside the map the near walls of the shell are
+hidden, so you look in as if into a doll's house.
+
 ## Selecting several things
 
 Shift+click objects to add them to the selection (Shift+click again removes one), or
 drag a box from an empty bit of floor. Dragging any selected object moves the whole
 selection. Q/E turn the selection around its middle, and Ctrl+D and Delete copy or
-remove all of it; undo takes back the whole move in one step. The inspector lists what's
-selected and can give it a shared **group** name. Right-click a group in the outliner
-to select everything in it again later. Locked hull pieces can be selected (for
-painting) but never move.
+remove all of it; undo takes back the whole move in one step.
+
+**Ctrl+G** groups the selection: from then on one click selects all of it, and
+Alt+click picks a single piece inside. **Ctrl+Shift+G** ungroups. *Align* in the top
+bar lines the selection up (left, middle, right, front, back, bottoms, tops).
+Ctrl+C, Ctrl+X and Ctrl+V copy, cut and paste under the cursor. Locked hull pieces
+can be selected (for painting) but never move.
 
 ## Editor controls
 
+Everything here is also listed under **?** in the top bar, and the strip under the map
+says what the thing you're pointing at does.
+
 | Input | Action |
 |---|---|
+| Right-drag | turn the view about what's under the cursor |
+| Middle-drag / wheel | slide the view / zoom toward the cursor |
 | Right mouse + WASD | fly (Space/Ctrl up/down, Shift faster) |
-| Middle drag / wheel | pan / zoom |
-| Left click / drag | select (click again to cycle overlaps) / move along the floor |
-| Shift + click | add to / remove from the selection |
-| Drag from empty floor | box select (hold Shift to add to the selection) |
-| Ctrl+A | select everything movable |
-| Shift + drag | move up/down |
-| Ctrl + drag | resize shapes, scale props |
-| Ctrl + Shift + drag | change a shape's height |
-| Q / E | rotate 15° (Shift: 90°) |
-| Ctrl+D, Delete | duplicate, delete |
+| View cube (top right) | look from the top, front, back or a side |
+| V / T / F | whole map / from above / fit the selection |
+| C, then [ and ] | cutaway on or off, and its height |
+| Left click / drag | select (click again to cycle overlaps) / move along the ground |
+| Shift + click, drag from empty floor | add to the selection, box select |
+| Alt + click | select one piece inside a group |
+| White squares on the selection | resize; the opposite side stays put (Shift keeps proportions) |
+| Top square / arrow / round handle | height / lift / turn (15° steps, Shift for single degrees) |
+| Arrow keys, PageUp / PageDown | nudge one grid step (Shift: four), up and down |
+| Q / E | turn 15° (Shift: 90°) |
+| D | drop onto whatever is below |
+| H / S | make the selection a cut-out / solid again |
+| Ctrl+G / Ctrl+Shift+G | group / ungroup |
+| Ctrl+D, Ctrl+C / X / V, Delete | duplicate, copy / cut / paste, delete |
+| Ctrl+A / Esc | select everything movable / nothing |
 | Ctrl+Z / Ctrl+Y | undo / redo |
-| F / V / T | focus selection / 3D view / top view |
 | G | toggle grid snapping |
-| H | show/hide zones (trigger volumes) |
 | Ctrl + drag a camera | aim it |
-| Esc | stop looking through a camera |
-| Shift while dropping a material | paint one face only |
-| F9 | Compile & Play |
+| Shift while dropping a texture | paint one face only |
+| Ctrl+S / F9 | save / Compile & Play |
 
-## Texture pack
-
-`scripts/gen_textures.py` generates 14 seamlessly tiling, painted-style textures:
-
-* **Walls**: RED and BLU painted siding, stone, brick, concrete panels, corrugated metal
-* **Floors**: wood planks, dirt, grass, flagstone, diamond plate
-* **Ceilings**: wood beams, riveted metal panels, plaster
-
-Each one has the right footstep sound (`$surfaceprop`). Run it with
-`python3 scripts/gen_textures.py assets/texture_pack --pack "<TF2>/tf/custom/yellowhammer_assets"`
-and they appear under *Materials → yellowhammer_pack*. The source PNGs and a contact sheet
-are in `assets/texture_pack/`. At Yellowhammer's texture scale one tile covers 128 x 128
-units. To tweak a texture, edit its function in the script and run it again (it needs
-numpy and Pillow).
-
-## Bringing your own assets
-
-* **Images (PNG/JPG/TGA/BMP).** Drop them on the editor window. They're converted to
-  `.vtf` + `.vmt` and show up under *Materials*.
-* **Compiled Source assets (`.mdl` + `.vvd`/`.vtx`/`.phy`, `.vmt`/`.vtf`).** Drop them
-  on the window, or copy them into your assets folder (*Settings → Open folder*).
-* Your assets folder is `tf/custom/yellowhammer_assets/` inside TF2, so both the
-  game and the compilers find them with no extra setup.
-* Raw 3D models (`.obj`, `.fbx`, `.blend`) need compiling to `.mdl` first. Built-in model
-  compiling is on the roadmap.
-
-Note: winit only delivers desktop file drops on X11 and Windows. On a Wayland session,
-copy files into the assets folder instead, or start the editor under XWayland.
-
-## Install on the desktop (Linux)
-
-```sh
-cargo build --release
-scripts/install-desktop.sh            # binaries to ~/.local/bin, icons, launcher, .yhmap file type
-scripts/install-desktop.sh --uninstall
-```
-
-The launcher entry shows up as Yellowhammer under Development/Games, and double-clicking a
-`.yhmap` opens it. On Windows the release build's `.exe` carries the icon (added by the release
-workflow); a plain `cargo build` sets it on the window only.
-
-## Releases
-
-`.github/workflows/release.yml` builds the Linux and Windows downloads. Push a version tag to
-publish a release:
-
-```sh
-git tag v0.2.0 && git push origin v0.2.0
-```
-
-`ci.yml` runs the tests and a Windows build on every push to `main`.
-
-## Branding
-
-`assets/brand/` holds the icon (`icon.svg`: the bird on yellow), the bare bird
-(`mark.svg` dark, `mark-yellow.svg` yellow, on transparent), the logos (`logo.svg` for light
-backgrounds, `logo-dark.svg` for dark), PNG renders in `png/` and a Windows `.ico`. They're all generated by `python3 assets/brand/make_brand.py`; the wordmark is
-Anton (SIL Open Font License), converted to outlines.
-
-## Coming from Mapsmith
-
-Yellowhammer was called Mapsmith. Old projects still work: `.mapsmith` files open and are
-listed alongside `.yhmap` ones (including those under `~/Documents/Mapsmith`), and saving
-writes `.yhmap`. A leftover `tf/custom/mapsmith_assets` folder is still scanned, and the old
-`MAPSMITH_*` environment variables are still read if the `YELLOWHAMMER_*` ones aren't set.
+Every drag has a typed alternative: sizes, position, height and angle are number
+fields in the panel on the right. The older modifier drags still work (Shift+drag
+up and down, Ctrl+drag to resize, Ctrl+Shift+drag for height). *View* in the top bar
+can hide the zones, the hint strip and the gliding between views.
 
 Projects are saved to `~/Documents/Yellowhammer/<map>/<map>.yhmap`. The `.vmf`
 is written next to the project, so you can also open it in Hammer.
@@ -355,6 +349,8 @@ change it, sell it, ship it, no permission or credit needed. That covers the cod
 icon and logos, and the generated texture pack.
 
 The wordmark is drawn from the Anton typeface (SIL Open Font License, which allows its use
-in artwork). Yellowhammer's dependencies keep their own licenses (mostly MIT/Apache-2.0).
+in artwork). The interface text is set in Inter (SIL Open Font License; the subset in
+`assets/fonts` ships with its licence) and the icons are Phosphor (MIT), through the
+`egui-phosphor` crate. Yellowhammer's dependencies keep their own licenses (mostly MIT/Apache-2.0).
 Team Fortress 2, its tools and its content belong to Valve; none of it is included here, and
 Yellowhammer isn't affiliated with or endorsed by Valve.

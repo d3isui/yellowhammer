@@ -121,6 +121,8 @@ pub struct WizardConfig {
     pub cap_time: u32,
     /// CTF: seconds before a dropped flag returns home.
     pub flag_return: u32,
+    /// How deep the diggable ground goes (0: a flat sealed floor). See [`crate::ground`].
+    pub ground_depth: f64,
     /// CP: symmetric or attack/defend.
     pub cp_style: CpStyle,
     /// CP: number of control points.
@@ -153,6 +155,7 @@ impl Default for WizardConfig {
             koth_unlock: 30,
             cap_time: 6,
             flag_return: 60,
+            ground_depth: crate::ground::DEFAULT_DEPTH,
             cp_style: CpStyle::Symmetric,
             cp_points: 5,
             pl_checkpoints: 3,
@@ -235,6 +238,7 @@ pub fn try_generate(cfg: &WizardConfig) -> Result<MapDocument, String> {
         bounds: Aabb::new(Vec3::new(x0, y0, 0.0), Vec3::new(x1, y1, h)),
         grid: 16.0,
         footprint: fp.clone(),
+        ground_depth: 0.0,
     });
 
     build_hull(&mut doc, &fp, h);
@@ -276,6 +280,7 @@ pub fn try_generate(cfg: &WizardConfig) -> Result<MapDocument, String> {
     ));
     let target = Vec3::new(o.0, o.1, objective_z);
     doc.add(intro_camera(default_intro_view(&fp, &plan, &keep_out, h, objective_z), target));
+    crate::ground::set_depth(&mut doc, cfg.ground_depth);
     Ok(doc)
 }
 
@@ -348,39 +353,7 @@ fn build_hull(doc: &mut MapDocument, fp: &Footprint, h: f64) {
     let ((x0, y0), (x1, y1)) = fp.bounds();
     let (lo, hi) = (Vec3::new(x0 - WALL, y0 - WALL, 0.0), Vec3::new(x1 + WALL, y1 + WALL, 0.0));
 
-    // The floor follows the outline (one object, so it paints in one go);
-    // a hidden slab under the whole box seals it from below.
-    if fp.outline.len() == 4
-        && footprint::convex_pieces(&fp.outline).len() == 1
-        && fp.holes.is_empty()
-        && fp.outline.iter().all(|p| (p.0 == x0 || p.0 == x1) && (p.1 == y0 || p.1 == y1))
-    {
-        doc.add(MapObject::box_brush("Floor", g, Vec3::new(lo.x, lo.y, -WALL), Vec3::new(hi.x, hi.y, 0.0), floor).locked());
-    } else {
-        doc.add(
-            MapObject::box_brush(
-                "Floor seal",
-                g,
-                Vec3::new(lo.x, lo.y, -2.0 * WALL),
-                Vec3::new(hi.x, hi.y, -WALL),
-                FaceMaterials::all(mat::NODRAW),
-            )
-            .locked(),
-        );
-        doc.add(
-            MapObject::brush(
-                "Floor",
-                g,
-                Transform::at(Vec3::new(0.0, 0.0, -WALL)),
-                Shape::Prism {
-                    pieces: footprint::convex_pieces(&fp.outline),
-                    height: WALL,
-                },
-                floor,
-            )
-            .locked(),
-        );
-    }
+    crate::ground::build_floor(doc, fp, 0.0, floor);
     doc.add(
         MapObject::box_brush(
             "Sky ceiling",

@@ -194,6 +194,9 @@ pub struct BrushData {
     pub class: Option<String>,
     pub keyvalues: Vec<(String, String)>,
     pub outputs: Vec<Output>,
+    /// A hole is never built itself: it cuts an opening in every solid it
+    /// overlaps (see [`crate::carve`]). Its base material, if set, lines the cut.
+    pub hole: bool,
 }
 
 impl BrushData {
@@ -278,6 +281,9 @@ pub struct MapObject {
     pub group: String,
     /// Locked objects can't be selected/moved in the viewport (the sealed hull).
     pub locked: bool,
+    /// Objects sharing a non-zero `set` were grouped by the user: clicking
+    /// one selects them all, so they move, copy and delete together.
+    pub set: u32,
 }
 
 impl MapObject {
@@ -292,10 +298,24 @@ impl MapObject {
                 class: None,
                 keyvalues: Vec::new(),
                 outputs: Vec::new(),
+                hole: false,
             }),
             group: group.into(),
             locked: false,
+            set: 0,
         }
+    }
+
+    /// The same brush as a hole (see [`BrushData::hole`]).
+    pub fn as_hole(mut self) -> Self {
+        if let ObjectKind::Brush(b) = &mut self.kind {
+            b.hole = true;
+        }
+        self
+    }
+
+    pub fn is_hole(&self) -> bool {
+        matches!(&self.kind, ObjectKind::Brush(b) if b.hole)
     }
 
     /// A box brush covering a world-space AABB (convenience for generators).
@@ -320,6 +340,7 @@ impl MapObject {
             }),
             group: group.into(),
             locked: false,
+            set: 0,
         }
     }
 
@@ -335,6 +356,7 @@ impl MapObject {
             kind: ObjectKind::Entity(data),
             group: group.into(),
             locked: false,
+            set: 0,
         }
     }
 
@@ -481,6 +503,10 @@ pub struct MapSettings {
     pub grid: f64,
     /// Floor plan inside `bounds` (empty: the whole box).
     pub footprint: crate::footprint::Footprint,
+    /// How far the ground goes down below z = 0 before the sealed bottom.
+    /// With 0 the floor is a thin sealed slab; anything more can be dug into
+    /// with holes (pits, trenches, underground tunnels). See [`crate::ground`].
+    pub ground_depth: f64,
 }
 
 impl MapSettings {
@@ -495,7 +521,7 @@ impl MapSettings {
 
     /// Is a point inside the sealed playable space?
     pub fn is_inside(&self, p: Vec3) -> bool {
-        p.z >= self.bounds.min.z && p.z <= self.bounds.max.z && self.plan_outline().contains((p.x, p.y))
+        p.z >= self.bounds.min.z - self.ground_depth && p.z <= self.bounds.max.z && self.plan_outline().contains((p.x, p.y))
     }
 }
 
@@ -547,8 +573,42 @@ impl MapDocument {
         let mut copy = self.get(id)?.clone();
         copy.transform.origin += offset;
         copy.locked = false;
+        copy.set = 0;
         copy.name = format!("{} copy", copy.name);
         Some(self.add(copy))
+    }
+
+    /// Everything grouped with this object (itself included).
+    pub fn set_members(&self, id: ObjectId) -> Vec<ObjectId> {
+        match self.get(id).map(|o| o.set) {
+            Some(set) if set != 0 => self.objects.iter().filter(|o| o.set == set).map(|o| o.id).collect(),
+            Some(_) => vec![id],
+            None => vec![],
+        }
+    }
+
+    /// Groups the objects (two or more) so they select together. Returns the set number.
+    pub fn group_objects(&mut self, ids: &[ObjectId]) -> Option<u32> {
+        let members: Vec<ObjectId> = ids.iter().copied().filter(|id| self.get(*id).is_some_and(|o| !o.locked)).collect();
+        if members.len() < 2 {
+            return None;
+        }
+        let set = self.objects.iter().map(|o| o.set).max().unwrap_or(0) + 1;
+        for o in self.objects.iter_mut().filter(|o| members.contains(&o.id)) {
+            o.set = set;
+        }
+        Some(set)
+    }
+
+    /// Splits up every group that any of these objects belongs to. Returns how many objects were freed.
+    pub fn ungroup_objects(&mut self, ids: &[ObjectId]) -> usize {
+        let sets: Vec<u32> = ids.iter().filter_map(|id| self.get(*id).map(|o| o.set)).filter(|s| *s != 0).collect();
+        let mut n = 0;
+        for o in self.objects.iter_mut().filter(|o| sets.contains(&o.set)) {
+            o.set = 0;
+            n += 1;
+        }
+        n
     }
 
     pub fn groups(&self) -> Vec<String> {

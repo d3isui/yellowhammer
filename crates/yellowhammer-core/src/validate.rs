@@ -98,7 +98,9 @@ pub fn validate(doc: &MapDocument) -> Vec<Issue> {
         if matches!(o.kind, ObjectKind::Brush(_)) {
             if let Some(b) = bounds_of(o) {
                 // expanded so the hull walls, which only touch the bounds, count as inside
-                if !o.locked && !b.intersects(&s.bounds.expanded(1.0)) {
+                let mut playable = s.bounds.expanded(1.0);
+                playable.min.z -= s.ground_depth;
+                if !o.locked && !b.intersects(&playable) {
                     out.push(warn(
                         format!("'{}' is entirely outside the playable area; nobody will see it.", o.name),
                         Some(o.id),
@@ -123,6 +125,31 @@ pub fn validate(doc: &MapDocument) -> Vec<Issue> {
         }
     }
 
+    // Holes: they should cut something, and digging needs ground to dig in.
+    let holes = crate::carve::holes(doc);
+    for h in &holes {
+        let Some(o) = doc.get(h.id) else { continue };
+        let cuts = doc.objects.iter().any(|t| {
+            crate::carve::can_be_cut(doc, t)
+                && bounds_of(t).is_some_and(|b| b.intersects(&h.bounds))
+                && crate::carve::resolved(doc, t, std::slice::from_ref(h)) != crate::carve::plain_pieces(t)
+        });
+        if !cuts {
+            let digging = h.bounds.min.z < -1.0 && s.ground_depth <= 0.0;
+            out.push(warn(
+                if digging {
+                    format!(
+                        "'{}' digs below the floor, but this map's floor is flat. Set Map settings > Ground to Shallow or deeper to dig pits and tunnels.",
+                        o.name
+                    )
+                } else {
+                    format!("'{}' is a hole, but it isn't touching anything it can cut. Move it into a wall, a shape or the ground.", o.name)
+                },
+                Some(o.id),
+            ));
+        }
+    }
+
     // Things players spawn on or pick up shouldn't be buried in solid world geometry.
     // (name, convex pieces) of solid world brushes
     let solid_world: Vec<(String, Vec<crate::shapes::Polyhedron>)> = doc
@@ -132,7 +159,8 @@ pub fn validate(doc: &MapDocument) -> Vec<Issue> {
             ObjectKind::Brush(b) => b.class.is_none() || b.class.as_deref() == Some("func_detail"),
             _ => false,
         })
-        .map(|o| (o.name.clone(), o.world_solids()))
+        .filter(|o| !o.is_hole())
+        .map(|o| (o.name.clone(), crate::carve::resolved(doc, o, &holes).into_iter().map(|p| p.poly).collect()))
         .collect();
     let inside_solid = |p: crate::geom::Vec3| {
         solid_world.iter().find(|(_, solids)| {

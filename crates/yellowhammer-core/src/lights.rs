@@ -112,6 +112,89 @@ pub fn fill(area: &Aabb, name: &str, group: &str, p: LightParams) -> Vec<MapObje
     fill_positions(area).into_iter().map(|at| light(name, group, at, p)).collect()
 }
 
+/// Brush setting: brightness of the lights added automatically when the map
+/// is exported (rooms with a ceiling, and holes that bore enclosed spaces).
+pub const AUTO_LIGHT_KEY: &str = "yh_light";
+
+/// Brightness of an object's automatic lights (0: none).
+pub fn auto_light(o: &MapObject) -> f64 {
+    match &o.kind {
+        ObjectKind::Brush(b) => get_kv(&b.keyvalues, AUTO_LIGHT_KEY).and_then(|v| v.parse().ok()).unwrap_or(0.0),
+        _ => 0.0,
+    }
+}
+
+pub fn set_auto_light(o: &mut MapObject, brightness: f64) {
+    if let ObjectKind::Brush(b) = &mut o.kind {
+        if brightness > 0.0 {
+            set_kv(&mut b.keyvalues, AUTO_LIGHT_KEY, brightness.round());
+        } else {
+            b.keyvalues.retain(|(k, _)| k != AUTO_LIGHT_KEY);
+        }
+    }
+}
+
+/// Does this object have a space its automatic lights could light? A room
+/// needs its ceiling (otherwise the sun does the job); any hole qualifies.
+pub fn can_auto_light(o: &MapObject) -> bool {
+    match &o.kind {
+        ObjectKind::Brush(b) => {
+            b.hole || matches!(b.shape, crate::shapes::Shape::Room { ceiling: true, .. } | crate::shapes::Shape::Arch { .. })
+        }
+        _ => false,
+    }
+}
+
+/// Where an object's automatic lights go (world positions).
+pub fn auto_light_positions(doc: &MapDocument, o: &MapObject) -> Vec<Vec3> {
+    let ObjectKind::Brush(b) = &o.kind else { return vec![] };
+    if auto_light(o) <= 0.0 || !can_auto_light(o) {
+        return vec![];
+    }
+    let size = b.shape.size();
+    let local = match b.shape {
+        crate::shapes::Shape::Room {
+            size,
+            wall,
+            floor,
+            ceiling,
+            open,
+        } => {
+            let (lo, hi) = crate::shapes::room_interior(size, wall, floor, ceiling, open);
+            Aabb::new(lo, hi)
+        }
+        // inside the arch's opening
+        crate::shapes::Shape::Arch { size, thickness, .. } if !b.hole => {
+            let t = thickness.min(size.x / 2.0 - 8.0).max(1.0);
+            Aabb::new(Vec3::new(-size.x / 2.0 + t, -size.y / 2.0, 0.0), Vec3::new(size.x / 2.0 - t, size.y / 2.0, (size.z - t).max(64.0)))
+        }
+        _ => Aabb::new(Vec3::new(-size.x / 2.0, -size.y / 2.0, 0.0), Vec3::new(size.x / 2.0, size.y / 2.0, size.z)),
+    };
+    // (fill_positions treats low areas as floors; a low room is still a room)
+    let z = (local.max.z - 32.0).max((local.min.z + local.max.z) / 2.0);
+    fill_positions(&local)
+        .into_iter()
+        .map(|p| o.transform.angles.rotate(Vec3::new(p.x, p.y, z)) + o.transform.origin)
+        .filter(|p| doc.settings.is_inside(*p))
+        .collect()
+}
+
+/// The lights that rooms and tunnels add for themselves, as loose objects
+/// (id 0). They're generated at export; they never live in the document.
+pub fn auto_lights(doc: &MapDocument) -> Vec<MapObject> {
+    let mut out = Vec::new();
+    for o in &doc.objects {
+        let p = LightParams {
+            brightness: auto_light(o),
+            ..LightParams::default()
+        };
+        for at in auto_light_positions(doc, o) {
+            out.push(light(&format!("{} light", o.name), &o.group, at, p));
+        }
+    }
+    out
+}
+
 /// Spawn rooms in the map: (group, inside of the room), found from their
 /// `func_respawnroom` triggers.
 pub fn spawn_rooms(doc: &MapDocument) -> Vec<(String, Aabb)> {

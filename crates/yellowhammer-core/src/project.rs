@@ -9,7 +9,7 @@ use crate::geom::{Aabb, Angles, Vec3};
 use crate::shapes::{FaceRole, Shape};
 use vmf::Node;
 
-pub const FORMAT_VERSION: u32 = 1;
+pub const FORMAT_VERSION: u32 = 2;
 
 fn v3(s: Option<&str>) -> Result<Vec3, String> {
     let s = s.ok_or("missing vector")?;
@@ -70,6 +70,23 @@ fn shape_fields(s: &Shape) -> (&'static str, Vec<(&'static str, String)>) {
                 ("pieces", pieces.iter().map(|p| points_text(p)).collect::<Vec<_>>().join(" ; ")),
             ],
         ),
+        Shape::Room {
+            wall,
+            floor,
+            ceiling,
+            open,
+            ..
+        } => (
+            "room",
+            vec![
+                ("wall", f(wall)),
+                ("floor", f(&(*floor as u8))),
+                ("ceiling", f(&(*ceiling as u8))),
+                ("open", f(open)),
+            ],
+        ),
+        Shape::Vault { sides, .. } => ("vault", vec![("sides", f(sides))]),
+        Shape::Overhang { .. } => ("overhang", vec![]),
         Shape::Block { .. } | Shape::Ramp { .. } | Shape::Stairs { .. } | Shape::Cylinder { .. } => unreachable!("saved explicitly"),
     }
 }
@@ -143,7 +160,19 @@ fn shape_from_fields(kind: &str, b: &Node) -> Result<Shape, String> {
             steps: num(b, "steps")?,
             turn: num(b, "turn")?,
         },
-        other => return Err(format!("unknown shape '{other}'")),
+        "room" => Shape::Room {
+            size,
+            wall: num(b, "wall")?,
+            floor: b.get("floor") != Some("0"),
+            ceiling: b.get("ceiling") != Some("0"),
+            open: num(b, "open").unwrap_or(0),
+        },
+        "overhang" => Shape::Overhang { size },
+        "vault" => Shape::Vault {
+            size,
+            sides: num(b, "sides")?,
+        },
+        other => return Err(format!("unknown shape '{other}' (this project needs a newer Yellowhammer)")),
     })
 }
 
@@ -237,7 +266,8 @@ pub fn save(doc: &MapDocument) -> String {
             .prop("lighting", &s.lighting)
             .prop("bounds_min", s.bounds.min.to_vmf())
             .prop("bounds_max", s.bounds.max.to_vmf())
-            .prop("grid", s.grid),
+            .prop("grid", s.grid)
+            .prop("ground_depth", s.ground_depth),
     );
     if !s.footprint.is_empty() {
         let mut f = Node::new("footprint").prop("outline", points_text(&s.footprint.outline));
@@ -253,6 +283,7 @@ pub fn save(doc: &MapDocument) -> String {
             .prop("name", &o.name)
             .prop("group", &o.group)
             .prop("locked", o.locked as u8)
+            .prop("set", o.set)
             .prop("origin", t.origin.to_vmf())
             .prop("angles", t.angles.to_vmf())
             .prop("scale", t.scale);
@@ -291,6 +322,9 @@ pub fn save(doc: &MapDocument) -> String {
                 }
                 if let Some(c) = &b.class {
                     bn.push_prop("class", c);
+                }
+                if b.hole {
+                    bn.push_prop("hole", 1);
                 }
                 let mut ov = Node::new("faces");
                 for (r, m) in &b.materials.overrides {
@@ -343,6 +377,7 @@ pub fn load(text: &str) -> Result<MapDocument, String> {
         lighting: s.get("lighting").unwrap_or("day").into(),
         bounds: Aabb::new(v3(s.get("bounds_min"))?, v3(s.get("bounds_max"))?),
         grid: num(s, "grid").unwrap_or(16.0),
+        ground_depth: num(s, "ground_depth").unwrap_or(0.0),
         footprint: match s.first_child("footprint") {
             Some(f) => crate::footprint::Footprint {
                 outline: points2(f.get("outline"))?,
@@ -379,7 +414,10 @@ pub fn load(text: &str) -> Result<MapDocument, String> {
                 },
                 other => shape_from_fields(other, b)?,
             };
-            let mut materials = FaceMaterials::all(b.get("material").unwrap_or(crate::catalog::mat::DEV_GREY));
+            let hole = b.get("hole") == Some("1");
+            // (a hole's empty material means "line the cut with whatever it cuts")
+            let default_material = if hole { "" } else { crate::catalog::mat::DEV_GREY };
+            let mut materials = FaceMaterials::all(b.get("material").unwrap_or(default_material));
             if let Some(f) = b.first_child("faces") {
                 for (k, m) in &f.props {
                     if let Some(r) = role_from(k) {
@@ -393,6 +431,7 @@ pub fn load(text: &str) -> Result<MapDocument, String> {
                 class: b.get("class").map(String::from),
                 keyvalues: read_kvs(b.first_child("keyvalues")),
                 outputs: read_outputs(b.first_child("outputs"))?,
+                hole,
             })
         } else if let Some(p) = o.first_child("prop") {
             ObjectKind::Prop(PropData {
@@ -418,6 +457,7 @@ pub fn load(text: &str) -> Result<MapDocument, String> {
             kind,
             group: o.get("group").unwrap_or("Ungrouped").into(),
             locked: o.get("locked") == Some("1"),
+            set: num(o, "set").unwrap_or(0),
         });
     }
     Ok(doc)
