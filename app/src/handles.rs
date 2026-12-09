@@ -42,6 +42,9 @@ pub struct Readout {
 
 /// How close (pixels) the cursor has to be to grab a handle.
 pub const GRAB_RADIUS: f32 = 12.0;
+/// Resize squares are hidden while the whole shape is narrower than this on
+/// screen (they'd sit on top of each other); zoom in to get them back.
+pub const MIN_SPREAD: f32 = 56.0;
 
 /// Shapes whose X and Y sizes are tied together.
 fn round_only(shape: &Shape) -> bool {
@@ -127,10 +130,13 @@ pub fn update_handles(
                         .filter_map(|(x, y)| at(*x, *y, 0.0))
                         .max_by(|a, b| a.y.total_cmp(&b.y));
                     if let Some(p) = low {
-                        ui.readouts.push(Readout {
-                            screen: p + Vec2::new(0.0, 22.0),
-                            text,
-                        });
+                        // ...and clear of the turn handle when that's down there too
+                        let mut screen = p + Vec2::new(0.0, 22.0);
+                        let turn = handles.iter().find(|h| h.kind == HandleKind::Rotate).map(|h| h.screen);
+                        if let Some(t) = turn.filter(|t| (t.x - screen.x).abs() < 80.0 && (t.y - screen.y).abs() < 24.0) {
+                            screen.y = t.y + 30.0;
+                        }
+                        ui.readouts.push(Readout { screen, text });
                     }
                 }
                 _ => {
@@ -160,6 +166,14 @@ pub fn update_handles(
         if let Some(bb) = all {
             let top = project(SVec3::new(bb.center().x, bb.center().y, bb.max.z));
             add(HandleKind::Lift, top.map(|p| p + Vec2::new(0.0, -34.0)), &mut handles);
+        }
+    }
+    // Too small on screen to tell the squares apart: keep only lift and turn.
+    let squares: Vec<Vec2> = handles.iter().filter(|h| matches!(h.kind, HandleKind::Size(..))).map(|h| h.screen).collect();
+    if let Some(first) = squares.first() {
+        let (lo, hi) = squares.iter().fold((*first, *first), |(lo, hi), p| (lo.min(*p), hi.max(*p)));
+        if (hi - lo).max_element() < MIN_SPREAD && ui.active_handle.is_none() {
+            handles.retain(|h| matches!(h.kind, HandleKind::Lift | HandleKind::Rotate));
         }
     }
     ui.handles = handles;

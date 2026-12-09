@@ -38,9 +38,17 @@ pub const EDITOR_LAYER: usize = 1;
 /// Editor field of view (vertical).
 const EDITOR_FOV_DEG: f32 = 70.0;
 
+/// Lines drawn through everything: outlines of cut-outs buried in walls and
+/// under the ground, which would otherwise be impossible to find.
+#[derive(Default, Reflect, GizmoConfigGroup)]
+pub struct XRay;
+
 pub fn setup_camera(mut commands: Commands, mut gizmo_store: ResMut<GizmoConfigStore>) {
     let (cfg, _) = gizmo_store.config_mut::<DefaultGizmoConfigGroup>();
     cfg.render_layers = bevy::render::view::RenderLayers::layer(EDITOR_LAYER);
+    let (cfg, _) = gizmo_store.config_mut::<XRay>();
+    cfg.render_layers = bevy::render::view::RenderLayers::layer(EDITOR_LAYER);
+    cfg.depth_bias = -1.0;
     let pos = Vec3::new(-1800.0, 2200.0, 2600.0);
     let mut t = Transform::from_translation(pos);
     t.look_at(Vec3::ZERO, Vec3::Y);
@@ -401,7 +409,7 @@ pub fn camera_controls(
         go((pos, if d.y.abs() > 0.99 { 0.0 } else { yaw }, pitch), &mut nav);
     }
     if let Some(a) = nav.anim.as_mut() {
-        a.t = (a.t + dt / 0.22).min(1.0);
+        a.t = if ui.smooth_views { (a.t + dt / 0.22).min(1.0) } else { 1.0 };
         let k = 1.0 - (1.0 - a.t).powi(3); // ease out
         let turn = (a.to.1 - a.from.1 + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
         t.translation = a.from.0.lerp(a.to.0, k);
@@ -908,6 +916,11 @@ pub fn pointer_interaction(
                 ad.start_hit = c;
                 ad.start_axis_z = crate::handles::height_on_axis(o, d, c.x, c.y);
                 ad.start_angle = ray_plane_z(o, d, c.z).map(|p| (p.y - c.y).atan2(p.x - c.x).to_degrees()).unwrap_or(0.0);
+                if matches!(kind, HandleKind::Lift | HandleKind::Rotate) {
+                    // the openings cut in it come along
+                    let doc = editor.doc.as_ref().unwrap();
+                    ad.others = editor.riders(&[*id]).iter().filter_map(|i| doc.get(*i).cloned()).collect();
+                }
                 ad.start = Some(obj);
                 ui.active_handle = Some(kind);
                 drag.0 = Some(ad);
@@ -915,7 +928,7 @@ pub fn pointer_interaction(
             }
         } else if let (Some(HandleKind::Lift), true) = (ui.hot_handle, editor.movable_selected().len() > 1) {
             // lifting several things at once: the first leads, the rest follow
-            let ids = editor.movable_selected();
+            let ids = editor.moving();
             let doc = editor.doc.as_ref().unwrap();
             if let Some(lead) = doc.get(ids[0]).cloned() {
                 let c = lead.transform.origin;
@@ -961,7 +974,7 @@ pub fn pointer_interaction(
                 if !ctrl {
                     let doc = editor.doc.as_ref().unwrap();
                     ad.others = editor
-                        .movable_selected()
+                        .moving()
                         .into_iter()
                         .filter(|o| *o != id)
                         .filter_map(|o| doc.get(o).cloned())
@@ -1127,11 +1140,22 @@ pub fn pointer_interaction(
             );
             // the rest of the selection moves by the same amount
             let delta = new.transform.origin - start.transform.origin;
+            let turn = new.transform.angles.yaw - start.transform.angles.yaw;
+            let rot = yellowhammer_core::Angles::yaw(turn);
             if let Some(doc) = editor.doc.as_mut() {
                 if !resized {
                     for other in &ad.others {
                         if let Some(obj) = doc.get_mut(other.id) {
-                            obj.transform.origin = other.transform.origin + delta;
+                            if turn.abs() > 1e-9 {
+                                // turning: go round the thing being turned
+                                let r = rot.rotate(other.transform.origin - start.transform.origin);
+                                let p = start.transform.origin + r;
+                                obj.transform.origin = SVec3::new((p.x * 1000.0).round() / 1000.0, (p.y * 1000.0).round() / 1000.0, other.transform.origin.z);
+                                obj.transform.angles.yaw = (other.transform.angles.yaw + turn).rem_euclid(360.0);
+                            } else {
+                                obj.transform.origin = other.transform.origin + delta;
+                                obj.transform.angles.yaw = other.transform.angles.yaw;
+                            }
                         }
                     }
                 }
@@ -1338,7 +1362,7 @@ pub fn keyboard_shortcuts(
     }
 }
 
-pub fn draw_overlays(mut gizmos: Gizmos, editor: Res<Editor>, ui: Res<UiState>) {
+pub fn draw_overlays(mut gizmos: Gizmos, mut xray: Gizmos<XRay>, editor: Res<Editor>, ui: Res<UiState>) {
     let Some(doc) = &editor.doc else { return };
     let b = doc.settings.bounds;
 
@@ -1381,8 +1405,18 @@ pub fn draw_overlays(mut gizmos: Gizmos, editor: Res<Editor>, ui: Res<UiState>) 
     // every cut-out gets a faint outline, so you can find the ones buried
     // in walls and under the ground
     let hole_color = Color::srgba(0.42, 0.77, 1.0, 0.55);
-    for o in doc.objects.iter().filter(|o| o.is_hole() && !editor.is_selected(o.id)) {
-        draw_wire(&mut gizmos, o, hole_color);
+    let cut = crate::geometry::cut();
+    for o in doc.objects.iter().filter(|o| o.is_hole()) {
+        if cut.is_some_and(|z| object_bounds(o).min.z >= z) {
+            // wholly above the cutaway, like the walls it's in
+            continue;
+        }
+        if !editor.is_selected(o.id) {
+            draw_wire(&mut gizmos, o, hole_color);
+        }
+        // ...and a fainter one that shows through whatever is in front
+        let c = if editor.is_selected(o.id) { Color::srgba(1.0, 0.72, 0.25, 0.5) } else { hole_color.with_alpha(0.2) };
+        draw_wire(&mut xray, o, c);
     }
     // where rooms and tunnels will put their own lights
     for o in editor.selected().iter().filter_map(|id| doc.get(*id)) {
@@ -1536,7 +1570,7 @@ fn draw_frustum(g: &mut Gizmos, origin: SVec3, angles: yellowhammer_core::Angles
 }
 
 /// The edges of a brush's own shape (before any cutting), following its turn.
-fn draw_wire(g: &mut Gizmos, o: &MapObject, c: Color) {
+fn draw_wire<G: GizmoConfigGroup>(g: &mut Gizmos<G>, o: &MapObject, c: Color) {
     for solid in o.world_solids() {
         for f in &solid.faces {
             let pts = solid.face_points(f);
@@ -1900,5 +1934,46 @@ mod tests {
         editor.align_selected(2, -1);
         let doc = editor.doc.as_ref().unwrap();
         assert_eq!(doc.get(block).unwrap().transform.origin.z, doc.get(other).unwrap().transform.origin.z);
+    }
+    #[test]
+    fn a_door_goes_where_its_room_goes() {
+        let mut editor = empty_map();
+        drop_item(&mut editor, &Placeable::Shape("room"), SVec3::new(0.0, 800.0, 0.0), 0.0, None, None);
+        let room = editor.selection.unwrap();
+        drop_item(&mut editor, &Placeable::Shape("door"), SVec3::new(32.0, 608.0, 0.0), 180.0, Some(room), None);
+        let door = editor.selection.unwrap();
+        // a pit beside the room cuts only the ground, so it stays where it is
+        drop_item(&mut editor, &Placeable::Shape("pit"), SVec3::new(900.0, 0.0, -128.0), 0.0, None, None);
+        let pit = editor.selection.unwrap();
+        let at = |e: &Editor, id| e.doc.as_ref().unwrap().get(id).unwrap().transform;
+        let pit_at = at(&editor, pit);
+
+        editor.select(Some(room));
+        assert_eq!(editor.riders(&[room]), vec![door]);
+        assert_eq!(editor.selected(), vec![room], "the door isn't selected, it just comes along");
+        editor.nudge(SVec3::new(64.0, -32.0, 0.0));
+        assert_eq!(at(&editor, door).origin, SVec3::new(96.0, 576.0, 0.0));
+        // a quarter turn swings the door round the room's middle
+        editor.rotate_selected(90.0);
+        let room_at = at(&editor, room).origin;
+        assert_eq!(at(&editor, door).origin, SVec3::new(room_at.x + 192.0, room_at.y + 32.0, 0.0));
+        assert_eq!(at(&editor, door).angles.yaw, 270.0);
+        let doc = editor.doc.as_ref().unwrap();
+        let holes = yellowhammer_core::carve::holes(doc);
+        assert_eq!(yellowhammer_core::carve::resolved(doc, doc.get(room).unwrap(), &holes).len(), 7, "still cutting the same wall");
+        assert_eq!(at(&editor, pit), pit_at);
+
+        // a copy of the room has a door of its own
+        let before = editor.doc.as_ref().unwrap().objects.len();
+        editor.duplicate_selected();
+        assert_eq!(editor.doc.as_ref().unwrap().objects.len(), before + 2);
+        assert_eq!(editor.selected().len(), 1, "only the room's copy is selected");
+        // and deleting it takes that door with it
+        editor.delete_selected();
+        assert_eq!(editor.doc.as_ref().unwrap().objects.len(), before);
+        // a door on its own moves on its own
+        editor.select(Some(door));
+        editor.nudge(SVec3::new(0.0, 0.0, 16.0));
+        assert_eq!(at(&editor, room).origin, room_at);
     }
 }

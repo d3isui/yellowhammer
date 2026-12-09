@@ -50,6 +50,8 @@ pub struct Editor {
     pub status: String,
     /// Copied objects (Ctrl+C), as they were when copied.
     pub clipboard: Vec<yellowhammer_core::MapObject>,
+    /// How many of those were selected (the rest are openings that came along).
+    pub clipboard_picked: usize,
 }
 
 impl Editor {
@@ -226,6 +228,47 @@ impl Editor {
             .collect()
     }
 
+    /// The cut-outs that belong to `ids`: each hole goes with the thing it
+    /// cuts the most out of. A door goes where its wall goes, a tunnel where
+    /// its hill goes; a pit in the ground stays put.
+    pub fn riders(&self, ids: &[ObjectId]) -> Vec<ObjectId> {
+        let Some(doc) = &self.doc else { return vec![] };
+        if !ids.iter().filter_map(|id| doc.get(*id)).any(|o| !o.locked && yellowhammer_core::carve::can_be_cut(doc, o)) {
+            return vec![];
+        }
+        doc.objects
+            .iter()
+            .filter(|h| h.is_hole() && !h.locked && !ids.contains(&h.id))
+            .filter(|h| yellowhammer_core::carve::host(doc, h.id).is_some_and(|host| ids.contains(&host)))
+            .map(|h| h.id)
+            .collect()
+    }
+
+    /// The movable selection, plus the cut-outs that go with it.
+    pub fn moving(&self) -> Vec<ObjectId> {
+        let mut ids = self.movable_selected();
+        let riders = self.riders(&ids);
+        ids.extend(riders);
+        ids
+    }
+
+    /// `riders` follow an object that went from one place to another: the same
+    /// slide, and the same turn about where the object stood.
+    pub fn carry(&mut self, riders: &[ObjectId], from: &yellowhammer_core::Transform, to: &yellowhammer_core::Transform) {
+        let turn = to.angles.yaw - from.angles.yaw;
+        let rot = yellowhammer_core::Angles::yaw(turn);
+        let Some(doc) = self.doc.as_mut() else { return };
+        for id in riders {
+            if let Some(o) = doc.get_mut(*id) {
+                let rel = o.transform.origin - from.origin;
+                let r = if turn.abs() > 1e-9 { rot.rotate(rel) } else { rel };
+                let p = to.origin + r;
+                o.transform.origin = yellowhammer_core::Vec3::new((p.x * 1000.0).round() / 1000.0, (p.y * 1000.0).round() / 1000.0, (p.z * 1000.0).round() / 1000.0);
+                o.transform.angles.yaw = (o.transform.angles.yaw + turn).rem_euclid(360.0);
+            }
+        }
+    }
+
     /// Turn the movable selection by `degrees` about its middle.
     pub fn rotate_selected(&mut self, degrees: f64) {
         let ids = self.movable_selected();
@@ -244,8 +287,15 @@ impl Editor {
             hi = hi.max(*p);
         }
         let snap = |v: f64| (v / g).round() * g;
-        let c = yellowhammer_core::Vec3::new(snap((lo.x + hi.x) / 2.0), snap((lo.y + hi.y) / 2.0), 0.0);
+        // one thing turns on the spot; several turn about their (snapped) middle
+        let c = if ids.len() == 1 {
+            origins[0]
+        } else {
+            yellowhammer_core::Vec3::new(snap((lo.x + hi.x) / 2.0), snap((lo.y + hi.y) / 2.0), 0.0)
+        };
         let turn = yellowhammer_core::Angles::yaw(degrees);
+        let mut ids = ids;
+        ids.extend(self.riders(&ids));
         self.checkpoint();
         let doc = self.doc.as_mut().unwrap();
         for id in &ids {
@@ -271,15 +321,18 @@ impl Editor {
             return;
         }
         let skipped = self.selected().len() - ids.len();
+        // the openings cut in something go with it
+        let riders = self.riders(&ids);
         self.checkpoint();
         if let Some(d) = &mut self.doc {
-            for id in &ids {
+            for id in ids.iter().chain(&riders) {
                 d.remove(*id);
             }
         }
         self.select(None);
         self.structure_version += 1;
         self.status = match (ids.len(), skipped) {
+            (1, 0) if !riders.is_empty() => "Deleted, along with the openings cut in it.".into(),
             (1, 0) => "Deleted.".into(),
             (n, 0) => format!("Deleted {n} objects."),
             (n, k) => format!("Deleted {n} objects ({k} locked ones were kept)."),
@@ -288,7 +341,9 @@ impl Editor {
 
     /// Adds copies of `originals`, moved by `offset`, and selects them.
     /// Copies of things that were grouped together stay grouped (as a new group).
-    fn insert_copies(&mut self, originals: &[yellowhammer_core::MapObject], offset: yellowhammer_core::Vec3) -> Vec<ObjectId> {
+    /// The first `picked` are what was selected; the rest are openings that
+    /// came along, and their copies aren't selected.
+    fn insert_copies(&mut self, originals: &[yellowhammer_core::MapObject], picked: usize, offset: yellowhammer_core::Vec3) -> Vec<ObjectId> {
         let Some(d) = &mut self.doc else { return vec![] };
         let mut next_set = d.objects.iter().map(|o| o.set).max().unwrap_or(0);
         let mut remap: Vec<(u32, u32)> = Vec::new();
@@ -316,15 +371,17 @@ impl Editor {
         for c in &copies {
             self.touched.insert(*c);
         }
+        let picked = &copies[..picked.min(copies.len())];
         self.selection = None;
         self.multi.clear();
-        self.select_many(&copies, false);
-        copies
+        self.select_many(picked, false);
+        picked.to_vec()
     }
 
+    /// The movable selection, then the cut-outs that go with it.
     fn movable_objects(&self) -> Vec<yellowhammer_core::MapObject> {
         let Some(doc) = &self.doc else { return vec![] };
-        self.movable_selected().iter().filter_map(|id| doc.get(*id).cloned()).collect()
+        self.moving().iter().filter_map(|id| doc.get(*id).cloned()).collect()
     }
 
     pub fn duplicate_selected(&mut self) {
@@ -337,7 +394,8 @@ impl Editor {
         }
         let g = self.grid().max(16.0) * 2.0;
         self.checkpoint();
-        let copies = self.insert_copies(&originals, yellowhammer_core::Vec3::new(g, g, 0.0));
+        let picked = self.movable_selected().len();
+        let copies = self.insert_copies(&originals, picked, yellowhammer_core::Vec3::new(g, g, 0.0));
         self.status = match copies.len() {
             1 => "Duplicated. Drag the copy where you want it.".into(),
             n => format!("Duplicated {n} objects. Drag any of them to move the copies together."),
@@ -350,7 +408,8 @@ impl Editor {
         if objs.is_empty() {
             return;
         }
-        self.status = match objs.len() {
+        self.clipboard_picked = self.movable_selected().len();
+        self.status = match self.clipboard_picked {
             1 => "Copied. Ctrl+V pastes it under the cursor.".into(),
             n => format!("Copied {n} objects. Ctrl+V pastes them under the cursor."),
         };
@@ -363,9 +422,10 @@ impl Editor {
             return;
         }
         let objs = self.clipboard.clone();
+        let picked = self.clipboard_picked.clamp(1, objs.len());
         let g = self.grid().max(1.0);
         let (mut lo, mut hi) = (objs[0].transform.origin, objs[0].transform.origin);
-        for o in &objs {
+        for o in &objs[..picked] {
             lo = lo.min(o.transform.origin);
             hi = hi.max(o.transform.origin);
         }
@@ -377,13 +437,13 @@ impl Editor {
             None => yellowhammer_core::Vec3::new(g.max(16.0) * 2.0, g.max(16.0) * 2.0, 0.0),
         };
         self.checkpoint();
-        let n = self.insert_copies(&objs, offset).len();
+        let n = self.insert_copies(&objs, picked, offset).len();
         self.status = if n == 1 { "Pasted.".into() } else { format!("Pasted {n} objects.") };
     }
 
     /// Move the movable selection by `delta` (arrow keys, PageUp/PageDown).
     pub fn nudge(&mut self, delta: yellowhammer_core::Vec3) {
-        let ids = self.movable_selected();
+        let ids = self.moving();
         if ids.is_empty() {
             return;
         }
@@ -776,6 +836,9 @@ pub struct UiState {
     pub theme_installed: bool,
     /// The one-line hint under the map view.
     pub show_hints: bool,
+    /// Glide between views (off: jump straight there, for anyone who finds
+    /// the movement unpleasant).
+    pub smooth_views: bool,
     /// The getting-started card (until dismissed once).
     pub show_tips: bool,
     /// The list of problems above the status line.
@@ -857,6 +920,7 @@ impl Default for UiState {
             active_handle: None,
             theme_installed: false,
             show_hints: true,
+            smooth_views: true,
             show_tips: !tips_marker().exists(),
             show_problems: true,
             zoom_request: 0.0,

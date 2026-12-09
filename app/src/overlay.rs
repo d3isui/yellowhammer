@@ -102,7 +102,11 @@ fn hint_text(editor: &Editor, st: &UiState) -> String {
         Some(o) if o.locked => "This is part of the map's shell, so it can't move, but you can drag a texture onto it.".into(),
         Some(o) if o.is_hole() => "A cut-out: it removes whatever it overlaps. Move it into a wall, a hill or the ground. Press S to make it solid.".into(),
         Some(o) if matches!(o.kind, yellowhammer_core::ObjectKind::Brush(_)) => {
-            "Drag to move. White squares resize, the arrow lifts, the round handle turns. Press H to turn it into a hole.".into()
+            if st.handles.iter().any(|h| matches!(h.kind, HandleKind::Size(..))) {
+                "Drag to move. White squares resize, the arrow lifts, the round handle turns. Press H to turn it into a hole.".into()
+            } else {
+                "Drag to move. Zoom in (wheel, or F) for the squares that resize it.".into()
+            }
         }
         Some(_) => "Drag to move. The arrow lifts it and the round handle turns it.".into(),
         None => String::new(),

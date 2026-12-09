@@ -42,6 +42,7 @@ fn main() {
         .insert_resource(state::Editor::new())
         .insert_resource(library)
         .insert_resource(service)
+        .init_gizmo_group::<viewport::XRay>()
         .init_resource::<ui::ThumbTextures>()
         .init_resource::<scene::AssetCaches>()
         .init_resource::<state::UiState>()

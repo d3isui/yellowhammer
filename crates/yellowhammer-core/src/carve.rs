@@ -256,6 +256,29 @@ pub fn holes(doc: &MapDocument) -> Vec<Hole> {
         .collect()
 }
 
+/// What a hole belongs to: the movable thing it cuts the most out of (a door
+/// belongs to its wall, a tunnel to its hill). `None` for a hole that only
+/// cuts the ground, or nothing. When that thing moves, the hole should too.
+pub fn host(doc: &MapDocument, hole: crate::document::ObjectId) -> Option<crate::document::ObjectId> {
+    let all = holes(doc);
+    let h = all.iter().find(|h| h.id == hole)?;
+    let one = std::slice::from_ref(h);
+    let total = |pieces: &[Piece]| pieces.iter().map(|p| volume(&p.poly)).sum::<f64>();
+    let mut best: Option<(crate::document::ObjectId, f64)> = None;
+    for o in doc.objects.iter().filter(|o| !o.locked && can_be_cut(doc, o)) {
+        let plain = plain_pieces(o);
+        let Some(bounds) = Aabb::from_points(plain.iter().flat_map(|p| p.poly.vertices.iter().copied())) else { continue };
+        if !bounds.intersects(&h.bounds) {
+            continue;
+        }
+        let removed = total(&plain) - total(&resolved(doc, o, one));
+        if removed > 1.0 && best.is_none_or(|(_, most)| removed > most) {
+            best = Some((o.id, removed));
+        }
+    }
+    best.map(|b| b.0)
+}
+
 /// An object's solids before any cutting, with their materials.
 pub fn plain_pieces(o: &MapObject) -> Vec<Piece> {
     let ObjectKind::Brush(b) = &o.kind else { return vec![] };
@@ -454,5 +477,27 @@ mod tests {
         let hs = holes(&d);
         assert_eq!(resolved(&d, d.get(zone).unwrap(), &hs).len(), 1);
         assert_eq!(resolved(&d, d.get(sky).unwrap(), &hs).len(), 1);
+    }
+
+    #[test]
+    fn a_hole_belongs_to_what_it_cuts_most() {
+        let mut d = doc();
+        let bx = |d: &mut MapDocument, name: &str, lo: Vec3, hi: Vec3, hole: bool| {
+            let mut o = MapObject::box_brush(name, "Layout", lo, hi, FaceMaterials::all(if hole { "" } else { "brick" }));
+            if let ObjectKind::Brush(b) = &mut o.kind {
+                b.hole = hole;
+            }
+            d.add(o)
+        };
+        let wall = bx(&mut d, "Wall", Vec3::new(0.0, 0.0, 0.0), Vec3::new(256.0, 16.0, 192.0), false);
+        let other = bx(&mut d, "Other wall", Vec3::new(0.0, 48.0, 0.0), Vec3::new(256.0, 64.0, 192.0), false);
+        // through the first wall, and only nicking the second
+        let door = bx(&mut d, "Door", Vec3::new(96.0, -16.0, 0.0), Vec3::new(160.0, 52.0, 128.0), true);
+        assert_eq!(host(&d, door), Some(wall));
+        // nothing but air
+        let lost = bx(&mut d, "Lost", Vec3::new(900.0, 900.0, 0.0), Vec3::new(964.0, 964.0, 64.0), true);
+        assert_eq!(host(&d, lost), None);
+        // solids aren't holes, so they have no host
+        assert_eq!(host(&d, other), None);
     }
 }

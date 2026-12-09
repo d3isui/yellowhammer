@@ -154,38 +154,80 @@ Every generated combination of mode × size × layout is tested to produce zero 
 * The BSP is copied to `tf/maps` and TF2 is launched with
   `steam -applaunch 440 -novid +sv_cheats 1 +map <name>`.
 
+### Cut-outs (carve.rs)
+
+A brush flagged `hole` is never exported. Instead every solid it overlaps is split
+around it, plane by plane, into convex pieces (the same idea as Hammer's carve, but
+done at export so the project keeps the uncut wall and the movable door). Faces made by
+the cut take the hole's material if it has one, otherwise the cut object's visible
+material; faces between two pieces of the same object are NODRAW. `resolved(doc, o,
+holes)` is the single source of truth for "what this object really is": export,
+validation, the viewport meshes and picking all go through it. Triggers, sky and tool
+brushes are never cut. `host(doc, hole)` says which movable object a hole cuts the most
+out of; the editor uses it to carry doors along with their walls.
+
+### Ground (ground.rs)
+
+`MapSettings.ground_depth` is how far the playable volume extends below z = 0. With a
+depth, the hull's sealed bottom drops and a locked "Floor" block fills z in
+[-depth, 0]; it is the only locked object holes may cut, which is what makes pits,
+trenches and underground tunnels possible. `set_depth` rebuilds the floor and stretches
+the outer walls, and is reversible.
+
+### Building pieces (shapes.rs, catalog.rs, lights.rs)
+
+`Shape::Room` is a hollow box built from up to six slabs (optional floor and ceiling,
+a bitmask of open sides, which also makes the corridor), `Shape::Vault` a flat-bottomed
+round-topped solid (tunnel cuts) and `Shape::Overhang` an upside-down ramp (the "Ramp
+down" cut). Catalog presets carry a placement rule: on a surface, in a wall (turned to
+the wall's normal, optionally sitting on the floor) or sunk into the ground. Rooms,
+arches and cut-outs can light themselves: the `yh_light` key on the brush makes
+`lights::auto_lights` add point lights at export. Keys starting `yh_` are editor-only
+and never written to the VMF.
+
 ### Editor (app/)
 
-* `state.rs`: the `Editor` resource (document, selection, snapshot undo/redo, issues),
+* `state.rs`: the `Editor` resource (document, selection, groups, clipboard, snapshot
+  undo/redo, issues) and its commands (nudge, align, drop to floor, group, hole/solid),
   the `Library` (install + assets), `UiState` and the background `CompileJob`.
-* `scene.rs`: builds one Bevy mesh per object, coloured per material (vertex colours),
-  hides skybox and nodraw faces so you can see in from above, draws triggers
-  translucent and props and entities as sized placeholders. Each object's mesh is rebuilt
-  only when that object is touched. Transforms are synced every frame.
-* `picking.rs`: exact ray casts against brush solids (per face, skipping invisible
-  tool faces) and prop triangles, ignoring anything the camera is inside. Separate
-  "select" and "surface" queries; the surface query reports the face role for
-  one-face painting.
-* `viewport.rs`: fly camera, drag to move, Shift+drag for height, Ctrl+drag to resize
-  or scale, Q/E to rotate, drop placement (push out of walls, settle on floors),
-  material painting, drop previews and grid overlay.
+* `geometry.rs`: the per-object cache of resolved (carved) pieces, clipped by the
+  cutaway height. Scene meshes and picking share it, so what you see is what you click.
+  An object's cache is rebuilt when it, a hole touching it, or the cutaway changes.
+* `scene.rs`: builds one Bevy mesh per object from those pieces, in world space,
+  coloured per material; hides skybox, nodraw and the hull's outward faces so you can
+  see in; draws triggers translucent and props and entities as sized placeholders.
+* `picking.rs`: exact ray casts against the cached pieces (per face, skipping invisible
+  faces and cutaway sections) and prop triangles, ignoring anything the camera is
+  inside. Separate "select" and "surface" queries; holes are selectable but never a
+  surface to drop things on.
+* `viewport.rs`: orbit/pan/zoom-to-cursor camera with fly on right-hold, eased view
+  changes, dragging, handle drags, drop placement (on surfaces, into walls, sunk into
+  the ground), keyboard commands, material painting, drop previews and overlays.
+* `handles.rs`: where the on-object handles (size, height, lift, turn) sit on screen
+  and which one the cursor is on; `overlay.rs` draws them with egui, along with the
+  size readout, view cube, navigation buttons, cutaway slider, hint strip and
+  first-run tips.
+* `theme.rs`: the design tokens (colours, spacing, radius), fonts (Inter, Phosphor
+  icons) and the few shared widgets. A unit test holds the text colours to WCAG AA.
 * `preview.rs`: live camera preview. A second Bevy camera renders the selected (or
   dragged-in) `info_observer_point` into a texture shown by egui. Editor-only things
   (gizmos, trigger zones, tool brushes, entity markers) sit on render layer 1, which
-  that camera doesn't see. The main 3D camera renders into the space between the
-  panels; egui has its own full-window camera.
-* `ui.rs`: welcome screen, the 6-step wizard, toolbar, asset explorer with drag
-  sources, inspector (transform, size, material, detail toggle, team, keyvalues,
-  outputs), map settings (sky and lighting), outliner, problems panel, and the compile,
-  open, settings and help windows.
+  that camera doesn't see.
+* `ui.rs`: welcome screen, the wizard, top bar, library (Build, Shapes, Items, Props,
+  Textures), the plain-word inspector with Source's own terms under *Advanced*, map
+  settings, outliner, problems list, and the compile, open, settings and help windows.
 * `import.rs`: desktop file drops become custom assets.
 
-## Known limitations of this first version
+## Known limitations
 
 * No lightmaps, shadows or skybox in the viewport yet (flat sun + ambient light).
 * Animated, translucent-sorted and multi-skin props show their default skin only.
 * Brush rotation in the viewport is yaw-only. Non-90° yaw is allowed, but VBSP prefers
   axis-aligned brushes, so keep large structural walls at 0/90/180/270.
+* Cut-outs split what they touch into convex pieces; a round hole through a wall makes
+  a dozen or so. That's fine for doors, windows and tunnels, but hundreds of curved
+  cuts will slow the compile down, as they would in Hammer.
+* The wizard still lays out flat maps. Height comes from what you build afterwards.
 * Custom assets aren't packed into the BSP yet, so other players won't see them
   until packing lands. Local testing works.
 * The editor code targets Bevy 0.16 and bevy_egui 0.36. Upgrading to newer Bevy is a
@@ -195,17 +237,18 @@ Every generated combination of mode × size × layout is tested to produce zero 
 
 1. **Nicer visuals.** Skybox preview, a lighting preview, per-face texture
    alignment controls and a skin picker for props.
-2. **Better manipulation.** On-screen translate/rotate/scale handles, multi-select,
-   box select, per-face material painting, texture alignment, copy/paste and prefabs
-   (doors, health packs with spawn rooms, sniper decks).
-3. **Shipping maps.** Pack custom assets into the BSP (bspzip) and generate
+2. **Maps that aren't flat from the start.** Wizard layouts with height: a raised
+   point, sunken flanks, buildings with upper floors, an underpass.
+3. **Better manipulation.** Texture alignment, snapping to edges and faces of other
+   objects, a ruler, and saved prefabs (a sniper deck, a resupply room).
+4. **Shipping maps.** Pack custom assets into the BSP (bspzip) and generate
    `.nav` (`nav_generate`). Support cubemap building, a release checklist and a
    workshop/tf2maps.net export.
-4. **More objective variety.** Multi-stage attack/defend and payload
+5. **More objective variety.** Multi-stage attack/defend and payload
    (`team_control_point_round`), forward spawns that move up as points fall, payload
    race (`tf_logic_multiple_escort`), rollback zones and branching tracks.
-5. **Track tools.** Drawing a track by clicking, curved sections, and elevators.
-6. **Bring your own models.** Convert OBJ/glTF to SMD/QC and compile with studiomdl
+6. **Track tools.** Drawing a track by clicking, curved sections, and elevators.
+7. **Bring your own models.** Convert OBJ/glTF to SMD/QC and compile with studiomdl
    (through Wine on Linux), with collision generated from the mesh's convex hull.
-7. **Other Source games.** Move the TF2-specific catalog and generators behind a
+8. **Other Source games.** Move the TF2-specific catalog and generators behind a
    `Game` trait (entity names, FGD data, asset roots, compilers) and add game packs.

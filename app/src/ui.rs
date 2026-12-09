@@ -220,12 +220,23 @@ fn wizard_window(ctx: &egui::Context, editor: &mut Editor, st: &mut UiState, lib
         .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
         .default_width(540.0)
         .show(ctx, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                for (i, s) in STEPS.iter().enumerate() {
-                    let text = egui::RichText::new(format!("{}. {}", i + 1, s));
-                    let text = if i == w.step { text.strong().color(egui::Color32::from_rgb(240, 180, 60)) } else { text.weak() };
-                    ui.label(text);
-                }
+            // where you are: "Step 3 of 7", the step's name, and a bar of dots
+            ui.horizontal(|ui| {
+                ui.label(theme::muted(format!("Step {} of {}", w.step + 1, STEPS.len())));
+                ui.label(theme::strong(STEPS[w.step]));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    for i in (0..STEPS.len()).rev() {
+                        let (r, _) = ui.allocate_exact_size(egui::vec2(18.0, 6.0), egui::Sense::hover());
+                        let fill = if i == w.step {
+                            color::ACCENT
+                        } else if i < w.step {
+                            color::MUTED
+                        } else {
+                            color::BORDER
+                        };
+                        ui.painter().rect_filled(r, 3.0, fill);
+                    }
+                });
             });
             ui.separator();
             match w.step {
@@ -287,6 +298,20 @@ fn wizard_window(ctx: &egui::Context, editor: &mut Editor, st: &mut UiState, lib
                         ui.radio_value(&mut cfg.layout, l, egui::RichText::new(l.label()).strong());
                         ui.indent(l.key(), |ui| ui.weak(l.description()));
                     }
+                    ui.add_space(8.0);
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        ui.label("Ground you can dig into");
+                        egui::ComboBox::from_id_salt("wiz_ground")
+                            .selected_text(yellowhammer_core::ground::depth_label(cfg.ground_depth))
+                            .show_ui(ui, |ui| {
+                                for (label, d) in yellowhammer_core::ground::DEPTHS {
+                                    let text = if d > 0.0 { format!("{label} ({d:.0} units)") } else { label.to_string() };
+                                    ui.selectable_value(&mut cfg.ground_depth, d, text);
+                                }
+                            });
+                    });
+                    ui.weak("With depth under the surface you can sink pits and trenches and bore tunnels underground later. You can change this at any time.");
                 }
                 4 => {
                     let cfg = &mut w.cfg;
@@ -382,6 +407,7 @@ fn wizard_window(ctx: &egui::Context, editor: &mut Editor, st: &mut UiState, lib
                                 s => s.label().to_string(),
                             }),
                             ("Middle", cfg.layout.label().to_string()),
+                            ("Ground", yellowhammer_core::ground::depth_label(cfg.ground_depth).to_string()),
                             ("Sky", cfg.skyname.clone()),
                             ("Lighting", catalog::lighting_preset(&cfg.lighting).label.to_string()),
                             ("Spawns", format!("{} per team{}", cfg.spawns_per_team, if cfg.resupply { ", with resupply" } else { "" })),
@@ -404,24 +430,24 @@ fn wizard_window(ctx: &egui::Context, editor: &mut Editor, st: &mut UiState, lib
                 if ui.button("Cancel").clicked() {
                     close = true;
                 }
-                if w.step > 0 && ui.button("Back").clicked() {
-                    w.step -= 1;
-                }
-                let blocked = w.step >= 2 && w.plan().is_err();
-                if w.step + 1 < STEPS.len() {
-                    if ui
-                        .add_enabled(!blocked, egui::Button::new(egui::RichText::new("Next").strong()))
-                        .on_disabled_hover_text("Fix the map shape first (see the message above).")
-                        .clicked()
-                    {
-                        w.step += 1;
+                // the way forward sits on the right, where the eye ends up
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let blocked = w.step >= 2 && w.plan().is_err();
+                    if w.step + 1 < STEPS.len() {
+                        if ui
+                            .add_enabled(!blocked, theme::primary_button("Next").min_size(egui::vec2(96.0, 30.0)))
+                            .on_disabled_hover_text("Fix the map shape first (see the message above).")
+                            .clicked()
+                        {
+                            w.step += 1;
+                        }
+                    } else if ui.add_enabled(!blocked, theme::primary_button("Create map").min_size(egui::vec2(120.0, 30.0))).clicked() {
+                        create = true;
                     }
-                } else if ui
-                    .add_enabled(!blocked, egui::Button::new(egui::RichText::new("Create map").strong()))
-                    .clicked()
-                {
-                    create = true;
-                }
+                    if w.step > 0 && ui.add(egui::Button::new("Back").min_size(egui::vec2(72.0, 30.0))).clicked() {
+                        w.step -= 1;
+                    }
+                });
             });
         });
     if create {
@@ -1098,6 +1124,8 @@ fn top_bar(ctx: &egui::Context, editor: &mut Editor, st: &mut UiState) {
                             st.cut_height = cut.then_some(st.last_cut);
                         }
                         ui.checkbox(&mut st.show_hints, "Show hints under the map");
+                        ui.checkbox(&mut st.smooth_views, "Glide between views")
+                            .on_hover_text("Turn this off to jump straight to a view instead of sliding there.");
                         ui.separator();
                         if ui
                             .button(theme::labelled(icon::VIDEO_CAMERA, "Set the intro camera"))
@@ -1936,12 +1964,18 @@ fn camera_overlays(ctx: &egui::Context, vp: egui::Rect, editor: &mut Editor, st:
 
 /// Inspector for several selected objects: what's selected and what can be
 /// done to all of them at once.
-fn multi_selection_panel(ui: &mut egui::Ui, editor: &mut Editor, st: &mut UiState) {
+fn multi_selection_panel(ui: &mut egui::Ui, editor: &mut Editor) {
     let ids = editor.selected();
     let Some(doc) = editor.doc.as_ref() else { return };
     let objs: Vec<&MapObject> = ids.iter().filter_map(|id| doc.get(*id)).collect();
     let locked = objs.iter().filter(|o| o.locked).count();
-    ui.label(egui::RichText::new(format!("{} objects selected", objs.len())).strong());
+    ui.label(theme::strong(format!("{} things selected", objs.len())));
+    if editor.selection_grouped() {
+        ui.horizontal(|ui| {
+            theme::chip(ui, "Grouped", color::ACCENT);
+            ui.label(theme::muted("Alt+click picks one piece."));
+        });
+    }
     if locked > 0 {
         ui.weak(format!(
             "{locked} of them are locked (hull or cart pieces): they won't move, but can be painted."
@@ -1963,7 +1997,7 @@ fn multi_selection_panel(ui: &mut egui::Ui, editor: &mut Editor, st: &mut UiStat
     let common = objs.first().map(|o| o.group.clone()).filter(|g| objs.iter().all(|o| &o.group == g));
     let mut group = common.clone().unwrap_or_default();
     ui.horizontal(|ui| {
-        ui.label("Group");
+        ui.label("Folder");
         let r = ui.add(egui::TextEdit::singleline(&mut group).hint_text("(mixed)").desired_width(150.0));
         if r.lost_focus() && !group.trim().is_empty() && Some(group.trim().to_string()) != common {
             let g = group.trim().to_string();
@@ -1975,25 +2009,16 @@ fn multi_selection_panel(ui: &mut egui::Ui, editor: &mut Editor, st: &mut UiStat
                     }
                 }
             }
-            editor.status = format!("Grouped as '{g}'. Right-click the group in the outliner to select it again.");
+            editor.status = format!("Moved to the '{g}' folder in the list. Right-click the folder to select everything in it.");
         }
     })
     .response
-    .on_hover_text("Put these in one named group, so the outliner can select them all again later.");
-    ui.horizontal(|ui| {
-        if ui.button("Turn 90°").on_hover_text("Q/E turn 15°, Shift+Q/E 90°").clicked() {
+    .on_hover_text("Which heading these are listed under below. To make them select and move as one, use Group in the top bar (Ctrl+G).");
+    ui.horizontal_wrapped(|ui| {
+        if ui.button(theme::labelled(icon::ARROW_ARC_LEFT, "Quarter turn")).on_hover_text("Turn them all 90\u{00b0} about their middle (Q and E turn 15\u{00b0})").clicked() {
             editor.rotate_selected(90.0);
         }
-        if ui.button("Duplicate").on_hover_text("Ctrl+D").clicked() {
-            editor.duplicate_selected();
-        }
-        if ui.button("Delete").on_hover_text("Delete key").clicked() {
-            editor.delete_selected();
-        }
-        if ui.button("Focus").on_hover_text("F").clicked() {
-            st.focus_request = true;
-        }
-        if ui.button("Clear").on_hover_text("Esc").clicked() {
+        if ui.button("Select none").on_hover_text("Esc").clicked() {
             editor.select(None);
         }
     });
@@ -2024,7 +2049,7 @@ fn multi_selection_panel(ui: &mut egui::Ui, editor: &mut Editor, st: &mut UiStat
         });
     }
     light_area_button(ui, editor);
-    ui.weak("Drag any selected object to move them all. Shift+click adds or removes objects.");
+    ui.label(theme::muted("Drag any of them to move them all. Shift+click adds or removes one. Duplicate, Delete, Group and Align are in the top bar."));
     if let Some(id) = pick {
         editor.select(Some(id));
     }
@@ -2387,7 +2412,7 @@ fn inspector(
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 ui.add_space(6.0);
                 if !editor.multi.is_empty() {
-                    multi_selection_panel(ui, editor, st);
+                    multi_selection_panel(ui, editor);
                 }
                 let sel = if editor.multi.is_empty() {
                     editor.selection.and_then(|id| editor.doc.as_ref()?.get(id).cloned())
@@ -2422,6 +2447,11 @@ fn inspector(
                             st.edit_session = pointer_down;
                             let rebuild = o.kind != orig.kind || o.transform.scale != orig.transform.scale;
                             let id = o.id;
+                            if !rebuild && o.transform != orig.transform {
+                                // moved or turned by typing: its openings come along
+                                let riders = editor.riders(&[id]);
+                                editor.carry(&riders, &orig.transform, &o.transform);
+                            }
                             if let Some(slot) = editor.doc.as_mut().and_then(|d| d.get_mut(id)) {
                                 *slot = o;
                             }
@@ -2895,32 +2925,88 @@ fn help_window(ctx: &egui::Context, st: &mut UiState) {
         return;
     }
     let mut open = true;
-    egui::Window::new("Controls").open(&mut open).default_width(420.0).show(ctx, |ui| {
-        egui::Grid::new("help").num_columns(2).striped(true).show(ui, |ui| {
-            for (k, v) in [
-                ("Right mouse + WASD", "Fly (Space/Ctrl up/down, Shift faster)"),
-                ("Middle mouse drag", "Pan"),
-                ("Mouse wheel", "Zoom"),
-                ("Left click", "Select (click again to cycle through overlapping things)"),
-                ("Shift + click", "Add to / remove from the selection"),
-                ("Drag from empty floor", "Box select (Shift: add to the selection)"),
-                ("Ctrl+A", "Select everything movable"),
-                ("Left drag", "Move along the floor (moves the whole selection)"),
-                ("Shift + drag", "Move up/down"),
-                ("Ctrl + drag", "Resize shapes / scale props"),
-                ("Ctrl + Shift + drag", "Change height of shapes"),
-                ("Q / E", "Rotate 15 degrees (Shift: 90)"),
-                ("Ctrl+D / Delete", "Duplicate / delete"),
-                ("Ctrl+Z / Ctrl+Y", "Undo / redo"),
-                ("F / T", "Focus selection / top view"),
-                ("G", "Toggle grid snapping"),
-                ("F9", "Compile & play"),
-            ] {
-                ui.strong(k);
-                ui.label(v);
-                ui.end_row();
+    egui::Window::new("How to use Yellowhammer")
+        .open(&mut open)
+        .default_width(560.0)
+        .default_height(560.0)
+        .show(ctx, |ui| {
+            if ui.button(theme::labelled(icon::LIGHTBULB, "Show the getting-started tips again")).clicked() {
+                st.show_tips = true;
             }
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                let groups: [(&str, &[(&str, &str)]); 6] = [
+                    (
+                        "Looking around",
+                        &[
+                            ("Right-drag", "Turn the view about what's under the cursor"),
+                            ("Middle-drag", "Slide the view"),
+                            ("Mouse wheel", "Zoom toward the cursor"),
+                            ("Right mouse + W A S D", "Fly through the map (Space up, Ctrl down, Shift faster)"),
+                            ("V / T / F", "Whole map / from above / fit the selection"),
+                            ("C, then [ and ]", "Cutaway: hide everything above a height, and move that height"),
+                        ],
+                    ),
+                    (
+                        "Placing and selecting",
+                        &[
+                            ("Drag from the left", "Place a piece where you let go (double-click: in the middle of the view)"),
+                            ("Click", "Select (click again for what's behind it)"),
+                            ("Shift+click, or drag a box", "Select several"),
+                            ("Alt+click", "Select one piece inside a group"),
+                            ("Ctrl+A / Esc", "Select everything / nothing"),
+                        ],
+                    ),
+                    (
+                        "Moving and shaping",
+                        &[
+                            ("Drag", "Move along the ground (everything selected moves)"),
+                            ("White squares", "Resize: the opposite side stays put (Shift keeps proportions)"),
+                            ("Top square / arrow", "Change the height / lift or lower"),
+                            ("Round handle, or Q and E", "Turn (Shift+Q/E: quarter turns)"),
+                            ("Arrow keys", "Nudge one grid step (Shift: four). PageUp/PageDown: up and down"),
+                            ("D", "Drop onto whatever is below"),
+                            ("G", "Grid snapping on or off"),
+                        ],
+                    ),
+                    (
+                        "Holes, groups and copies",
+                        &[
+                            ("H / S", "Turn a shape into a hole (it cuts what it touches) / back into a solid"),
+                            ("Ctrl+G / Ctrl+Shift+G", "Group / ungroup"),
+                            ("Ctrl+D", "Duplicate"),
+                            ("Ctrl+C / Ctrl+X / Ctrl+V", "Copy / cut / paste under the cursor"),
+                            ("Delete", "Remove"),
+                        ],
+                    ),
+                    (
+                        "Painting",
+                        &[
+                            ("Drag a texture onto a shape", "Paint every side"),
+                            ("Shift as you drop", "Paint only the side under the cursor"),
+                            ("Drag a texture onto a cut-out", "Line the opening it cuts"),
+                        ],
+                    ),
+                    (
+                        "The map",
+                        &[
+                            ("Ctrl+S", "Save"),
+                            ("Ctrl+Z / Ctrl+Y", "Undo / redo"),
+                            ("F9", "Compile & Play"),
+                        ],
+                    ),
+                ];
+                for (title, rows) in groups {
+                    theme::section(ui, title);
+                    egui::Grid::new(title).num_columns(2).spacing([16.0, 5.0]).min_col_width(190.0).show(ui, |ui| {
+                        for (k, v) in rows {
+                            ui.label(theme::strong(*k));
+                            ui.add(egui::Label::new(*v).wrap());
+                            ui.end_row();
+                        }
+                    });
+                    ui.add_space(6.0);
+                }
+            });
         });
-    });
     st.show_help = open;
 }
