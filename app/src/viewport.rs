@@ -317,6 +317,16 @@ pub fn camera_controls(
         let (right, up) = (t.right().as_vec3(), t.up().as_vec3());
         t.translation += (-right * motion.delta.x + up * motion.delta.y) * k;
     }
+    let button_zoom = std::mem::take(&mut ui.zoom_request);
+    if button_zoom != 0.0 && pilot_obj.is_none() {
+        // the + and - buttons zoom on the middle of the view
+        let target = view_target(&t, &editor);
+        let to = target - t.translation;
+        let keep = 0.85f32.powf(button_zoom);
+        if to.length() * keep > 96.0 || button_zoom < 0.0 {
+            t.translation = target - to * keep;
+        }
+    }
     if !over && scroll.delta.y != 0.0 {
         // zoom toward what's under the cursor
         let steps = scroll.delta.y.clamp(-6.0, 6.0) * speed_mult(&keys);
@@ -349,7 +359,7 @@ pub fn camera_controls(
     };
     // Frame something from a three-quarter angle (Home / Fit).
     let frame = |target: SVec3, radius: f64| {
-        let dir = to_bevy(SVec3::new(-0.55, -1.0, 0.8)).normalize();
+        let dir = to_bevy(SVec3::new(-0.45, -1.0, 0.95)).normalize();
         let pos = to_bevy(target) + dir * (radius as f32 * 2.2).max(220.0);
         let (yaw, pitch) = look_angles((to_bevy(target) - pos).normalize());
         (pos, yaw, pitch)
@@ -377,7 +387,8 @@ pub fn camera_controls(
     if ui.angled_view_request {
         ui.angled_view_request = false;
         if let Some(b) = editor.doc.as_ref().map(|d| d.settings.bounds) {
-            go(frame(SVec3::new(b.center().x, b.center().y, 0.0), b.size().x.max(b.size().y) * 0.38), &mut nav);
+            let radius = (b.size().x.powi(2) + b.size().y.powi(2)).sqrt() * 0.36;
+            go(frame(SVec3::new(b.center().x, b.center().y, 0.0), radius), &mut nav);
         }
     }
     if let Some(dir) = ui.view_dir_request.take() {
@@ -1367,19 +1378,33 @@ pub fn draw_overlays(mut gizmos: Gizmos, editor: Res<Editor>, ui: Res<UiState>) 
         }
     }
 
+    // every cut-out gets a faint outline, so you can find the ones buried
+    // in walls and under the ground
+    let hole_color = Color::srgba(0.42, 0.77, 1.0, 0.55);
+    for o in doc.objects.iter().filter(|o| o.is_hole() && !editor.is_selected(o.id)) {
+        draw_wire(&mut gizmos, o, hole_color);
+    }
+    // where rooms and tunnels will put their own lights
+    for o in editor.selected().iter().filter_map(|id| doc.get(*id)) {
+        for p in yellowhammer_core::lights::auto_light_positions(doc, o) {
+            gizmos.sphere(Isometry3d::from_translation(to_bevy(p)), 8.0, Color::srgb(1.0, 0.93, 0.6));
+        }
+    }
     // the rest of a multiple selection
     for o in editor.multi.iter().filter_map(|id| doc.get(*id)) {
-        draw_box(&mut gizmos, &object_bounds(o).expanded(2.0), Color::srgb(1.0, 0.55, 0.1));
+        draw_outline(&mut gizmos, o, Color::srgb(1.0, 0.6, 0.15));
     }
     // selection (not the camera you're looking through)
     if let Some(o) = editor.selection.filter(|id| ui.pilot != Some(*id)).and_then(|id| doc.get(id)) {
-        let bb = object_bounds(o);
-        draw_box(&mut gizmos, &bb.expanded(2.0), Color::srgb(1.0, 0.85, 0.1));
-        // facing arrow (+X in the object's frame)
-        let c = to_bevy(SVec3::new(o.transform.origin.x, o.transform.origin.y, bb.max.z + 8.0));
-        let f = o.transform.angles.rotate(SVec3::new(1.0, 0.0, 0.0));
-        let len = (bb.size().x.max(bb.size().y) / 2.0 + 48.0) as f32;
-        gizmos.arrow(c, c + to_bevy(f).normalize_or_zero() * len, Color::srgb(1.0, 0.3, 0.2));
+        draw_outline(&mut gizmos, o, Color::srgb(0.96, 0.71, 0.25));
+        if !matches!(o.kind, ObjectKind::Brush(_)) {
+            // which way a prop, spawn or camera faces
+            let bb = object_bounds(o);
+            let c = to_bevy(SVec3::new(o.transform.origin.x, o.transform.origin.y, bb.max.z + 8.0));
+            let f = o.transform.angles.rotate(SVec3::new(1.0, 0.0, 0.0));
+            let len = (bb.size().x.max(bb.size().y) / 2.0 + 48.0) as f32;
+            gizmos.arrow(c, c + to_bevy(f).normalize_or_zero() * len, Color::srgb(1.0, 0.3, 0.2));
+        }
     }
 
     // selected lights: rings on the floor below them at half strength and
@@ -1477,7 +1502,11 @@ pub fn draw_overlays(mut gizmos: Gizmos, editor: Res<Editor>, ui: Res<UiState>) 
             .filter(|_| !matches!(ui.dragging, Some(Placeable::Material(_)))),
     ) {
         if !ui.pointer_over_ui {
-            match make_placeable(p, at) {
+            match placed_object(p, at, ui.drop_yaw) {
+                Some(obj) if matches!(obj.kind, ObjectKind::Brush(_)) => {
+                    let c = if obj.is_hole() { Color::srgb(0.42, 0.77, 1.0) } else { Color::srgb(0.3, 1.0, 0.4) };
+                    draw_wire(&mut gizmos, &obj, c);
+                }
                 Some(obj) => draw_box(&mut gizmos, &object_bounds(&obj), Color::srgb(0.3, 1.0, 0.4)),
                 None => {
                     gizmos.sphere(Isometry3d::from_translation(to_bevy(at)), 24.0, Color::srgb(0.3, 1.0, 0.4));
@@ -1504,6 +1533,31 @@ fn draw_frustum(g: &mut Gizmos, origin: SVec3, angles: yellowhammer_core::Angles
     let top = apex + rot * Vec3::new(0.0, half_h * 1.35, -depth);
     g.line(cs[2], top, c);
     g.line(cs[3], top, c);
+}
+
+/// The edges of a brush's own shape (before any cutting), following its turn.
+fn draw_wire(g: &mut Gizmos, o: &MapObject, c: Color) {
+    for solid in o.world_solids() {
+        for f in &solid.faces {
+            let pts = solid.face_points(f);
+            for i in 0..pts.len() {
+                let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
+                // each edge belongs to two faces: draw it once
+                if (a.x, a.y, a.z) < (b.x, b.y, b.z) {
+                    g.line(to_bevy(a), to_bevy(b), c);
+                }
+            }
+        }
+    }
+}
+
+/// Selection outline: the shape's own edges for brushes (so a turned wall
+/// gets a turned outline), a box for everything else.
+fn draw_outline(g: &mut Gizmos, o: &MapObject, c: Color) {
+    match &o.kind {
+        ObjectKind::Brush(b) if b.shape.solids().len() <= 12 => draw_wire(g, o, c),
+        _ => draw_box(g, &object_bounds(o).expanded(2.0), c),
+    }
 }
 
 fn draw_box(g: &mut Gizmos, b: &Aabb, c: Color) {
@@ -1650,6 +1704,7 @@ mod tests {
             &mut editor,
             &Placeable::Entity("intro_camera"),
             SVec3::new(-500.0, 300.0, 0.0),
+            0.0,
             None,
             None,
         );
@@ -1737,5 +1792,113 @@ mod tests {
         assert!(hits.len() >= 2);
         assert!(!hits[0].trigger);
         assert!(hits.iter().any(|h| h.trigger));
+    }
+    fn empty_map() -> Editor {
+        let mut editor = Editor::new();
+        let mut doc = generate(&WizardConfig::default());
+        doc.objects.retain(|o| o.group != "Layout");
+        editor.set_doc(doc, None);
+        editor
+    }
+
+    #[test]
+    fn doors_go_into_the_wall_they_are_dropped_on() {
+        let mut editor = empty_map();
+        drop_item(&mut editor, &Placeable::Shape("room"), SVec3::new(0.0, 800.0, 0.0), 0.0, None, None);
+        let room = editor.selection.unwrap();
+        // the room's -Y wall, seen from outside: its face is at y = 800 - 192, normal -Y
+        let hit = SVec3::new(37.0, 608.0, 90.0);
+        let n = SVec3::new(0.0, -1.0, 0.0);
+        let doc = editor.doc.as_ref().unwrap();
+        let (at, yaw) = placement(doc, &Placeable::Shape("door"), hit, n, Some(room), 16.0);
+        assert_eq!(at, SVec3::new(32.0, 608.0, 0.0), "snapped along the wall, on the wall's face, at its foot");
+        assert_eq!(yaw, 180.0, "its through-wall axis points out of the wall");
+        // a window stays at the height it was dropped
+        let (at, _) = placement(doc, &Placeable::Shape("window"), hit, n, Some(room), 16.0);
+        assert_eq!(at.z, 64.0);
+        // dropped, the door cuts the wall in three and isn't solid itself
+        drop_item(&mut editor, &Placeable::Shape("door"), SVec3::new(32.0, 608.0, 0.0), 180.0, Some(room), None);
+        let doc = editor.doc.as_ref().unwrap();
+        let holes = yellowhammer_core::carve::holes(doc);
+        assert_eq!(holes.len(), 1);
+        assert_eq!(yellowhammer_core::carve::resolved(doc, doc.get(room).unwrap(), &holes).len(), 5 + 2);
+        // on a wall running the other way the door turns with it
+        let (_, yaw) = placement(doc, &Placeable::Shape("door"), SVec3::new(256.0, 800.0, 50.0), SVec3::new(1.0, 0.0, 0.0), Some(room), 16.0);
+        assert_eq!(yaw, 270.0);
+    }
+
+    #[test]
+    fn pits_sink_in_and_give_flat_maps_ground() {
+        let mut editor = Editor::new();
+        let mut doc = generate(&WizardConfig {
+            ground_depth: 0.0,
+            ..Default::default()
+        });
+        doc.objects.retain(|o| o.group != "Layout");
+        editor.set_doc(doc, None);
+        let doc = editor.doc.as_ref().unwrap();
+        let (at, _) = placement(doc, &Placeable::Shape("pit"), SVec3::new(403.0, 290.0, 0.0), SVec3::UP, None, 16.0);
+        assert_eq!(at, SVec3::new(400.0, 288.0, -128.0));
+        drop_item(&mut editor, &Placeable::Shape("pit"), at, 0.0, None, None);
+        let doc = editor.doc.as_ref().unwrap();
+        assert_eq!(doc.settings.ground_depth, yellowhammer_core::ground::DEFAULT_DEPTH);
+        assert!(yellowhammer_core::validate::validate(doc).iter().all(|i| i.severity != yellowhammer_core::validate::Severity::Error));
+        // one undo takes back both the pit and the ground
+        editor.undo();
+        assert_eq!(editor.doc.as_ref().unwrap().settings.ground_depth, 0.0);
+    }
+
+    #[test]
+    fn groups_select_copy_and_split_together() {
+        let mut editor = empty_map();
+        drop_item(&mut editor, &Placeable::Shape("block"), SVec3::new(0.0, 600.0, 0.0), 0.0, None, None);
+        let a = editor.selection.unwrap();
+        drop_item(&mut editor, &Placeable::Shape("block"), SVec3::new(200.0, 600.0, 0.0), 0.0, None, None);
+        let b = editor.selection.unwrap();
+        editor.select_many(&[a, b], false);
+        editor.group_selected();
+        // clicking one selects both; Alt+click (select_single) reaches inside
+        editor.select(Some(a));
+        assert_eq!(editor.selected().len(), 2);
+        editor.select_single(Some(a));
+        assert_eq!(editor.selected().len(), 1);
+        // copies of a group are a new group of their own
+        editor.select(Some(b));
+        editor.copy_selected();
+        editor.paste(Some(SVec3::new(100.0, -600.0, 0.0)));
+        let copies = editor.selected();
+        assert_eq!(copies.len(), 2);
+        let doc = editor.doc.as_ref().unwrap();
+        let set = |id| doc.get(id).unwrap().set;
+        assert!(set(copies[0]) != 0 && set(copies[0]) == set(copies[1]) && set(copies[0]) != set(a));
+        // pasted centred on the cursor
+        let mid = (doc.get(copies[0]).unwrap().transform.origin + doc.get(copies[1]).unwrap().transform.origin) * 0.5;
+        assert_eq!((mid.x, mid.y), (100.0, -600.0));
+        editor.ungroup_selected();
+        editor.select(Some(copies[0]));
+        assert_eq!(editor.selected().len(), 1);
+    }
+
+    #[test]
+    fn holes_toggle_and_things_drop_onto_what_is_below() {
+        let mut editor = empty_map();
+        drop_item(&mut editor, &Placeable::Shape("raised_ground"), SVec3::new(0.0, 700.0, 0.0), 0.0, None, None);
+        drop_item(&mut editor, &Placeable::Shape("block"), SVec3::new(0.0, 700.0, 400.0), 0.0, None, None);
+        let block = editor.selection.unwrap();
+        // (the viewport hasn't drawn anything in a test, so picking uses plain shapes)
+        editor.drop_to_floor();
+        assert_eq!(editor.doc.as_ref().unwrap().get(block).unwrap().transform.origin.z, 128.0, "rests on the raised ground");
+        assert_eq!(editor.selection_is_hole(), Some(false));
+        editor.set_hole(true);
+        assert_eq!(editor.selection_is_hole(), Some(true));
+        editor.set_hole(false);
+        assert!(!editor.doc.as_ref().unwrap().get(block).unwrap().is_hole());
+        // lining two things up
+        drop_item(&mut editor, &Placeable::Shape("block"), SVec3::new(300.0, -500.0, 0.0), 0.0, None, None);
+        let other = editor.selection.unwrap();
+        editor.select_many(&[block, other], false);
+        editor.align_selected(2, -1);
+        let doc = editor.doc.as_ref().unwrap();
+        assert_eq!(doc.get(block).unwrap().transform.origin.z, doc.get(other).unwrap().transform.origin.z);
     }
 }

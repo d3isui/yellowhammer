@@ -64,14 +64,38 @@ pub fn clip_below(pieces: Vec<Piece>, z: f64) -> Vec<Piece> {
 
 /// What's drawn for a brush right now.
 pub fn build(doc: &MapDocument, o: &MapObject, holes: &[Hole]) -> Vec<Piece> {
-    let pieces = if o.is_hole() {
+    let mut pieces = if o.is_hole() {
         carve::plain_pieces(o)
     } else {
         carve::resolved(doc, o, holes)
     };
+    if o.locked && o.group == yellowhammer_core::ground::HULL_GROUP {
+        hide_outer_faces(doc, &mut pieces);
+    }
     match cut() {
         Some(z) => clip_below(pieces, z),
         None => pieces,
+    }
+}
+
+/// The map's outer walls are only drawn (and only clickable) from the
+/// inside, like a dolls' house: looking in from outside, the near walls
+/// don't get in the way.
+fn hide_outer_faces(doc: &MapDocument, pieces: &mut [Piece]) {
+    let plan = doc.settings.plan_outline();
+    for piece in pieces.iter_mut() {
+        for (i, f) in piece.poly.faces.iter().enumerate() {
+            let n = piece.poly.face_normal(f);
+            if n.z.abs() > 0.5 {
+                continue;
+            }
+            let pts = piece.poly.face_points(f);
+            let c = pts.iter().fold(SVec3::ZERO, |a, &b| a + b) * (1.0 / pts.len() as f64);
+            let front = c + n * 8.0;
+            if !plan.contains((front.x, front.y)) {
+                piece.mats[i] = yellowhammer_core::catalog::mat::NODRAW.to_string();
+            }
+        }
     }
 }
 

@@ -98,12 +98,17 @@ pub fn shape_presets() -> Vec<ShapePreset> {
         place: Place::OnSurface,
         tip: "",
     };
-    let build = |key, label, category, shape: Shape, tip| ShapePreset {
+    let build = |key, label, category: &'static str, shape: Shape, tip| ShapePreset {
         key,
         label,
         category,
         shape,
-        materials: FaceMaterials::all(mat::DEV_GREY).with(FaceRole::Top, mat::DEV_ORANGE),
+        // buildings are plain grey so they stand out from the orange ground
+        materials: if category == "Buildings" {
+            FaceMaterials::all(mat::DEV_GREY)
+        } else {
+            FaceMaterials::all(mat::DEV_GREY).with(FaceRole::Top, mat::DEV_ORANGE)
+        },
         class: None,
         hole: false,
         auto_light: 0.0,

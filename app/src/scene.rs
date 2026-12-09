@@ -597,7 +597,12 @@ fn spawn_object(
                 let handle = if b.hole {
                     shared.hole.clone()
                 } else if m == crate::geometry::SECTION {
-                    shared.section.clone()
+                    // a sliced zone stays see-through; sliced solids show a dark cut face
+                    if translucent {
+                        shared.trigger.clone()
+                    } else {
+                        shared.section.clone()
+                    }
                 } else {
                     match caches.materials.get(&m) {
                         _ if translucent && m == mat::TRIGGER => shared.trigger.clone(),

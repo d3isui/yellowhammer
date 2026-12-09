@@ -665,6 +665,8 @@ pub enum Placeable {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExplorerTab {
+    /// Rooms, cut-outs and ground: the pieces buildings and tunnels are made of.
+    Build,
     Shapes,
     Gameplay,
     Props,
@@ -771,6 +773,28 @@ pub struct UiState {
     /// Handle under the cursor, and the one being dragged.
     pub hot_handle: Option<crate::handles::HandleKind>,
     pub active_handle: Option<crate::handles::HandleKind>,
+    pub theme_installed: bool,
+    /// The one-line hint under the map view.
+    pub show_hints: bool,
+    /// The getting-started card (until dismissed once).
+    pub show_tips: bool,
+    /// The list of problems above the status line.
+    pub show_problems: bool,
+    /// Zoom steps asked for by the on-screen buttons.
+    pub zoom_request: f32,
+}
+
+fn tips_marker() -> PathBuf {
+    install::data_dir().join("tips_seen")
+}
+
+/// The getting-started tips were dismissed: don't show them at startup again.
+pub fn remember_tips_seen() {
+    let p = tips_marker();
+    if let Some(dir) = p.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(p, "1");
 }
 
 impl UiState {
@@ -809,7 +833,7 @@ impl Default for UiState {
             show_compile: false,
             show_settings: false,
             show_help: false,
-            tab: ExplorerTab::Shapes,
+            tab: ExplorerTab::Build,
             filter: String::new(),
             open_path: String::new(),
             tf2_path: String::new(),
@@ -831,6 +855,11 @@ impl Default for UiState {
             readouts: Vec::new(),
             hot_handle: None,
             active_handle: None,
+            theme_installed: false,
+            show_hints: true,
+            show_tips: !tips_marker().exists(),
+            show_problems: true,
+            zoom_request: 0.0,
         }
     }
 }

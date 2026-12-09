@@ -16,6 +16,8 @@ yellowhammer-assets = { path = "../crates/yellowhammer-assets" }
 # Pinned to Bevy 0.16 / bevy_egui 0.36 (the pair this code was written against).
 bevy = { version = "0.16", features = ["wayland"] }
 bevy_egui = "0.36"
+# icon font (Phosphor, MIT) for toolbar and panel icons
+egui-phosphor = "0.10"
 # only for the window icon type (same version Bevy uses)
 winit = { version = "0.30", default-features = false }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tga", "bmp"] }
