@@ -1,6 +1,6 @@
 [package]
 name = "yellowhammer"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Guided drag-and-drop map editor for Team Fortress 2"
 license = "Unlicense"

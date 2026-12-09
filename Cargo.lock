@@ -5104,7 +5104,7 @@ dependencies = [
 
 [[package]]
 name = "vmf"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "vtf"
@@ -6049,7 +6049,7 @@ checksum = "ac366ea532fa8ee6a992cec9dea525b1dc284e69702f36c2ab5fbebadc81ec86"
 
 [[package]]
 name = "yellowhammer"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bevy",
  "bevy_egui",
@@ -6063,7 +6063,7 @@ dependencies = [
 
 [[package]]
 name = "yellowhammer-assets"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "image",
  "vmdl",
@@ -6074,7 +6074,7 @@ dependencies = [
 
 [[package]]
 name = "yellowhammer-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "yellowhammer-compile",
  "yellowhammer-core",
@@ -6082,14 +6082,14 @@ dependencies = [
 
 [[package]]
 name = "yellowhammer-compile"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "yellowhammer-core",
 ]
 
 [[package]]
 name = "yellowhammer-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "vmf",
 ]

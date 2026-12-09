@@ -1,6 +1,6 @@
 [package]
 name = "yellowhammer-compile"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Runs the Source map compilers (natively on Windows, via Wine on Linux) and launches TF2"
 license = "Unlicense"
