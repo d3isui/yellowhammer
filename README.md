@@ -22,6 +22,8 @@ find Hammer heavy. It works on Linux first (Arch/CachyOS tested paths) and on Wi
 5. **One-click Compile & Play.** Runs VBSP/VVIS/VRAD (through Wine on Linux),
    copies the map into `tf/maps` and launches TF2 on it.
 
+<p align="center"><img src="docs/images/editor.png" alt="The editor with the cutaway on: two rooms with doors and a window, a pit and an underground tunnel" width="900"></p>
+
 Game modes: **King of the Hill**, **Capture the Flag**, **Control Points** (symmetric
 3CP/5CP and attack/defend) and **Payload**.
 
