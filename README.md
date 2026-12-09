@@ -2,9 +2,6 @@
 
 # Yellowhammer
 
-Named after Alabama's state bird, the yellowhammer (yellow-shafted flicker), a woodpecker,
-which seemed right for something that hammers out maps.
-
 A guided, drag-and-drop map maker for **Team Fortress 2**, built for people who
 find Hammer heavy. It works on Linux first (Arch/CachyOS tested paths) and on Windows.
 
