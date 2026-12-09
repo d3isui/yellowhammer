@@ -49,6 +49,7 @@ jobs:
           cp README.md LICENSE "$d/"
           cp scripts/install-desktop.sh "$d/scripts/"
           cp -r assets/brand "$d/assets/"
+          mkdir -p "$d/assets/fonts" && cp assets/fonts/OFL.txt "$d/assets/fonts/"
           cp -r packaging/linux "$d/packaging/"
           tar czf "$d.tar.gz" "$d"
 
@@ -64,6 +65,7 @@ jobs:
           $d = "yellowhammer-${{ matrix.target }}"
           New-Item -ItemType Directory $d | Out-Null
           Copy-Item target/release/yellowhammer.exe, target/release/yellowhammer-cli.exe, README.md, LICENSE $d
+          Copy-Item assets/fonts/OFL.txt "$d/FONT-LICENSE-OFL.txt"
           Compress-Archive -Path $d -DestinationPath "$d.zip"
 
       - uses: actions/upload-artifact@v4
